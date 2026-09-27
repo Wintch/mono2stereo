@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Igual que dav2_jitter.py pero imprime la curva de jitter por-frame en vez de solo el
-agregado, para comparar contra ovda_curve.py en la misma zona de corte de escena."""
+"""Same as dav2_jitter.py but prints the per-frame jitter curve instead of just
+the aggregate, to compare against ovda_curve.py over the same scene-cut region."""
 import sys
 from pathlib import Path
 
 import cv2
 import numpy as np
 
-sys.path.insert(0, ".")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 from stereo3d import DepthEstimator, DepthNormalizer
 
 FRAMES_DIR = Path(__file__).parent / "frames"
@@ -40,16 +40,16 @@ def main():
     print("frame_idx(global),edge_jitter_mean")
     for k, v in enumerate(per_frame_edge):
         global_idx = WARMUP + k
-        marker = "  <-- CORTE DE ESCENA (286->291)" if 285 <= global_idx <= 291 else ""
+        marker = "  <-- SCENE CUT (286->291)" if 285 <= global_idx <= 291 else ""
         print(f"{global_idx},{v:.4f}{marker}")
 
     print()
-    print(f"media general: {per_frame_edge.mean():.4f}")
+    print(f"overall mean: {per_frame_edge.mean():.4f}")
     idxs = np.arange(len(per_frame_edge)) + WARMUP
     cut_zone = per_frame_edge[(idxs >= 285) & (idxs <= 291)]
     rest = per_frame_edge[~((idxs >= 285) & (idxs <= 291))]
-    print(f"media en zona de corte (285-291): {cut_zone.mean():.4f}  (n={len(cut_zone)})")
-    print(f"media fuera de la zona de corte:   {rest.mean():.4f}  (n={len(rest)})")
+    print(f"mean in cut zone (285-291): {cut_zone.mean():.4f}  (n={len(cut_zone)})")
+    print(f"mean outside cut zone:      {rest.mean():.4f}  (n={len(rest)})")
 
 
 if __name__ == "__main__":

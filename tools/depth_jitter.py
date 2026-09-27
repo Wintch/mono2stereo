@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Mide el temblor temporal del mapa de profundidad crudo de Depth Anything V2
-sobre un tramo corto de in/leblon.mp4, separando la zona de borde (alto
-gradiente) de la zona plana. Objetivo: ver si el "gelatinoso" en los bordes
-de los sujetos viene del modelo de profundidad (sin suavizado por-pixel) o
-de otra etapa. Ver "El juego en los bordes" en NOTES.md.
+Measures the temporal jitter of Depth Anything V2's raw depth map over a short
+segment of in/leblon.mp4, separating the edge region (high gradient) from the
+flat region. Goal: see whether the "jelly" look at subject edges comes from
+the depth model itself (no per-pixel smoothing) or from another stage. See
+"The game at the edges" in NOTES.md.
 
-Uso:
+Usage:
     .venv/bin/python tools/depth_jitter.py
 """
 import subprocess
@@ -17,13 +17,14 @@ import cv2
 import numpy as np
 import torch
 
-sys.path.insert(0, ".")
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
 from stereo3d import DepthEstimator, DepthNormalizer, probe
 
-SRC = Path("./in/leblon.mp4")
-START_SEC = 15.0   # dentro del tramo ya usado (40s), evita el arranque
+SRC = REPO_ROOT / "in" / "leblon.mp4"
+START_SEC = 15.0   # inside the segment already used (40s), avoids the very start
 N_FRAMES = 24
-OUT_DIR = Path("./out/depth_jitter")
+OUT_DIR = REPO_ROOT / "out" / "depth_jitter"
 
 
 def read_frames(path, w, h, start_sec, n):
@@ -46,7 +47,7 @@ def main():
     w, h, fps, n = probe(SRC)
     print(f"leblon.mp4: {w}x{h} @ {fps:.2f}fps, {n} frames")
     frames = read_frames(SRC, w, h, START_SEC, N_FRAMES)
-    print(f"leidos {len(frames)} frames desde t={START_SEC}s")
+    print(f"read {len(frames)} frames starting at t={START_SEC}s")
 
     depth = DepthEstimator("base", "cuda", fp16=True)
     norm = DepthNormalizer(alpha=0.1)
@@ -61,7 +62,7 @@ def main():
     raw_maps = np.stack(raw_maps)
     norm_maps = np.stack(norm_maps)
 
-    # mascara de borde: gradiente Sobel sobre el promedio temporal del mapa normalizado
+    # edge mask: Sobel gradient over the temporal mean of the normalized map
     mean_map = norm_maps.mean(axis=0)
     gx = cv2.Sobel(mean_map, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(mean_map, cv2.CV_32F, 0, 1, ksize=3)
@@ -69,22 +70,22 @@ def main():
     thresh = np.percentile(grad, 80)
     edge_mask = grad >= thresh
     flat_mask = ~edge_mask
-    print(f"pixeles borde: {edge_mask.sum()} ({100*edge_mask.mean():.1f}%)  "
-          f"plano: {flat_mask.sum()} ({100*flat_mask.mean():.1f}%)")
+    print(f"edge pixels: {edge_mask.sum()} ({100*edge_mask.mean():.1f}%)  "
+          f"flat: {flat_mask.sum()} ({100*flat_mask.mean():.1f}%)")
 
-    diffs = np.abs(np.diff(norm_maps, axis=0))  # (N-1, H, W), ya en escala normalizada 0-1
+    diffs = np.abs(np.diff(norm_maps, axis=0))  # (N-1, H, W), already normalized 0-1
     edge_jitter = diffs[:, edge_mask].mean()
     flat_jitter = diffs[:, flat_mask].mean()
     edge_jitter_p95 = np.percentile(diffs[:, edge_mask], 95)
     flat_jitter_p95 = np.percentile(diffs[:, flat_mask], 95)
 
     print()
-    print(f"jitter medio  (|d[t+1]-d[t]|, normalizado 0-1)")
-    print(f"  borde:  {edge_jitter:.4f}   p95={edge_jitter_p95:.4f}")
-    print(f"  plano:  {flat_jitter:.4f}   p95={flat_jitter_p95:.4f}")
-    print(f"  ratio borde/plano: {edge_jitter/flat_jitter:.2f}x  (p95: {edge_jitter_p95/flat_jitter_p95:.2f}x)")
+    print(f"mean jitter  (|d[t+1]-d[t]|, normalized 0-1)")
+    print(f"  edge:  {edge_jitter:.4f}   p95={edge_jitter_p95:.4f}")
+    print(f"  flat:  {flat_jitter:.4f}   p95={flat_jitter_p95:.4f}")
+    print(f"  edge/flat ratio: {edge_jitter/flat_jitter:.2f}x  (p95: {edge_jitter_p95/flat_jitter_p95:.2f}x)")
 
-    # visualizacion: heatmap de jitter promedio + mascara de borde + un frame de referencia
+    # visualization: mean jitter heatmap + edge mask + a reference frame
     jitter_mean_map = diffs.mean(axis=0)
     jheat = (np.clip(jitter_mean_map / (jitter_mean_map.max() + 1e-6), 0, 1) * 255).astype(np.uint8)
     jheat_color = cv2.applyColorMap(jheat, cv2.COLORMAP_INFERNO)
@@ -95,12 +96,12 @@ def main():
 
     cv2.imwrite(str(OUT_DIR / "ref_frame.png"), frames[0])
 
-    # overlay: heatmap sobre el frame de referencia
+    # overlay: heatmap over the reference frame
     ref_small = frames[0]
     overlay = cv2.addWeighted(ref_small, 0.5, jheat_color, 0.5, 0)
     cv2.imwrite(str(OUT_DIR / "jitter_overlay.png"), overlay)
 
-    print(f"\nimagenes en {OUT_DIR}")
+    print(f"\nimages in {OUT_DIR}")
 
 
 if __name__ == "__main__":

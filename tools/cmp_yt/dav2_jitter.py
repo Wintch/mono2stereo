@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-Jitter de Depth Anything V2 + EMA sobre un clip completo (streaming, sin cargar todo a RAM),
-midiendo solo en una ventana final tras un warmup para que la EMA este en regimen estable.
-Comparable con tools/cmp_yt/ovda_jitter.py sobre el mismo set de frames.
+Jitter of Depth Anything V2 + EMA over a full clip (streaming, without loading
+everything into RAM), measuring only in a final window after a warmup so the
+EMA is in a stable regime. Comparable with tools/cmp_yt/ovda_jitter.py over the
+same frame set.
 """
 import sys
 from pathlib import Path
@@ -10,19 +11,19 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-sys.path.insert(0, ".")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 from stereo3d import DepthEstimator, DepthNormalizer
 
 FRAMES_DIR = Path(__file__).parent / "frames"
 OUT_DIR = Path(__file__).parent / "out"
 WARMUP = 200
-EVAL = 100  # ultimos EVAL frames, tras WARMUP, se usan para las metricas
+EVAL = 100  # last EVAL frames, after WARMUP, are used for the metrics
 
 
 def main():
     frame_paths = sorted(FRAMES_DIR.glob("*.png"))
-    print(f"{len(frame_paths)} frames en {FRAMES_DIR}")
-    assert len(frame_paths) >= WARMUP + EVAL + 1, "no hay frames suficientes para warmup+eval"
+    print(f"{len(frame_paths)} frames in {FRAMES_DIR}")
+    assert len(frame_paths) >= WARMUP + EVAL + 1, "not enough frames for warmup+eval"
 
     depth = DepthEstimator("base", "cuda", fp16=True)
     norm = DepthNormalizer(alpha=0.1)
@@ -35,13 +36,13 @@ def main():
             ref_frame = bgr
         d = depth(bgr)
         n = norm(d)
-        if i >= WARMUP - 1:  # -1 para tener el frame previo al inicio de la ventana de eval y poder diffear
+        if i >= WARMUP - 1:  # -1 to have the frame right before the eval window starts, for diffing
             eval_maps.append(n.copy())
         if i % 50 == 0:
             print(f"  frame {i}/{len(frame_paths)}")
 
     eval_maps = np.stack(eval_maps)  # [EVAL+1, H, W]
-    print(f"ventana de evaluacion: {eval_maps.shape[0]-1} frames (tras warmup de {WARMUP})")
+    print(f"evaluation window: {eval_maps.shape[0]-1} frames (after {WARMUP}-frame warmup)")
 
     mean_map = eval_maps.mean(axis=0)
     gx = cv2.Sobel(mean_map, cv2.CV_32F, 1, 0, ksize=3)
@@ -50,8 +51,8 @@ def main():
     thresh = np.percentile(grad, 80)
     edge_mask = grad >= thresh
     flat_mask = ~edge_mask
-    print(f"pixeles borde: {edge_mask.sum()} ({100*edge_mask.mean():.1f}%)  "
-          f"plano: {flat_mask.sum()} ({100*flat_mask.mean():.1f}%)")
+    print(f"edge pixels: {edge_mask.sum()} ({100*edge_mask.mean():.1f}%)  "
+          f"flat: {flat_mask.sum()} ({100*flat_mask.mean():.1f}%)")
 
     diffs = np.abs(np.diff(eval_maps, axis=0))
     edge_jitter = diffs[:, edge_mask].mean()
@@ -60,10 +61,10 @@ def main():
     flat_jitter_p95 = np.percentile(diffs[:, flat_mask], 95)
 
     print()
-    print("jitter medio (|d[t+1]-d[t]|, normalizado 0-1) -- Depth Anything V2 Base + EMA")
-    print(f"  borde:  {edge_jitter:.4f}   p95={edge_jitter_p95:.4f}")
-    print(f"  plano:  {flat_jitter:.4f}   p95={flat_jitter_p95:.4f}")
-    print(f"  ratio borde/plano: {edge_jitter/flat_jitter:.2f}x  (p95: {edge_jitter_p95/flat_jitter_p95:.2f}x)")
+    print("mean jitter (|d[t+1]-d[t]|, normalized 0-1) -- Depth Anything V2 Base + EMA")
+    print(f"  edge:  {edge_jitter:.4f}   p95={edge_jitter_p95:.4f}")
+    print(f"  flat:  {flat_jitter:.4f}   p95={flat_jitter_p95:.4f}")
+    print(f"  edge/flat ratio: {edge_jitter/flat_jitter:.2f}x  (p95: {edge_jitter_p95/flat_jitter_p95:.2f}x)")
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     jitter_mean_map = diffs.mean(axis=0)
@@ -74,7 +75,7 @@ def main():
     cv2.imwrite(str(OUT_DIR / "jitter_overlay_dav2.png"), overlay)
     edge_vis = (edge_mask * 255).astype(np.uint8)
     cv2.imwrite(str(OUT_DIR / "edge_mask_dav2.png"), edge_vis)
-    print(f"\nimagenes en {OUT_DIR}")
+    print(f"\nimages in {OUT_DIR}")
 
 
 if __name__ == "__main__":

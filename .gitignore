@@ -19,6 +19,10 @@ archivo_historico/
 # Claude Code local tool state (not project source)
 .claude/
 
+# Raw internal working notes (Spanish, diary/agent-briefing style, superseded
+# by the polished English write-ups in docs/) — local only, not for publication
+dev-notes/
+
 # Third-party evaluation sandboxes (tools/*_test): each is a full clone of an
 # external research repo (with its OWN nested .git — 19G and 5.8G on disk) plus
 # venv, checkpoints, and generated probe output. Excluded wholesale: a nested

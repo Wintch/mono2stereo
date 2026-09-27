@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Barrido de --max-disp sobre el mismo ground truth VR180 (pileta, reposeras en
-primer plano). La profundidad se calcula UNA sola vez por frame (no depende de
-max_disp); solo se repite make_stereo (barato) para cada valor del barrido.
+Sweeps --max-disp over the same VR180 ground truth (pool, deck chairs in the
+foreground). Depth is computed ONCE per frame (it doesn't depend on max_disp);
+only make_stereo (cheap) is repeated for each value of the sweep.
 """
 import sys
 from pathlib import Path
@@ -12,7 +12,7 @@ import numpy as np
 from skimage.metrics import peak_signal_noise_ratio as psnr
 from skimage.metrics import structural_similarity as ssim
 
-sys.path.insert(0, ".")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 from stereo3d import DepthEstimator, DepthNormalizer, make_stereo
 
 BASE = Path(__file__).parent
@@ -28,7 +28,7 @@ def main():
     l_paths = sorted(FRAMES_L.glob("*.png"))
     r_paths = sorted(FRAMES_R.glob("*.png"))
     assert len(l_paths) == len(r_paths)
-    print(f"{len(l_paths)} pares de frames")
+    print(f"{len(l_paths)} frame pairs")
 
     w = cv2.imread(str(l_paths[0])).shape[1]
     blur = BLUR_FRAC * w
@@ -36,7 +36,7 @@ def main():
     depth = DepthEstimator("base", "cuda", fp16=True)
     norm = DepthNormalizer(alpha=0.1)
 
-    # profundidad normalizada, una vez por frame
+    # normalized depth, once per frame
     dns = []
     L_imgs = []
     R_imgs = []
@@ -49,7 +49,7 @@ def main():
         L_imgs.append(L)
         R_imgs.append(R)
         if i % 100 == 0:
-            print(f"  profundidad {i}/{len(l_paths)}")
+            print(f"  depth {i}/{len(l_paths)}")
 
     print()
     for frac in MAX_DISP_FRACS:
@@ -63,7 +63,7 @@ def main():
         psnrs = np.array(psnrs)
         ssims = np.array(ssims)
         print(f"max_disp_frac={frac:.3f} ({max_disp_px:.1f}px)  "
-              f"PSNR media={psnrs.mean():.2f}  SSIM media={ssims.mean():.4f}")
+              f"PSNR mean={psnrs.mean():.2f}  SSIM mean={ssims.mean():.4f}")
 
 
 if __name__ == "__main__":

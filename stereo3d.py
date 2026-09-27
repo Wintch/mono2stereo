@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """
-stereo3d.py - Convierte un video 2D monocular en estereoscopico.
+stereo3d.py - Converts a monocular 2D video into a stereoscopic one.
 
 Pipeline:
-  1. Decodifica el video con ffmpeg.
-  2. Estima profundidad inversa por frame con Depth Anything V2.
-  3. Normaliza con percentiles suavizados temporalmente (mata el parpadeo).
-  4. Sintetiza par estereo por DIBR: warp hacia adelante con z-buffer + relleno.
-  5. Reencoda con ffmpeg, arrastrando el audio original.
+  1. Decode the video with ffmpeg.
+  2. Estimate inverse depth per frame with Depth Anything V2.
+  3. Normalize with temporally-smoothed percentiles (kills flicker).
+  4. Synthesize the stereo pair via DIBR: forward warp with a z-buffer + hole fill.
+  5. Re-encode with ffmpeg, carrying over the original audio.
 
-Formatos de salida: sbs, sbs-half, tb, anaglyph, vr180.
+Output formats: sbs, sbs-half, tb, anaglyph, vr180.
 """
 
 import argparse
@@ -24,11 +24,11 @@ import torch
 
 
 # --------------------------------------------------------------------------
-# E/S de video
+# Video I/O
 # --------------------------------------------------------------------------
 
 def probe(path):
-    """Devuelve (ancho, alto, fps, n_frames) del primer stream de video."""
+    """Returns (width, height, fps, n_frames) of the first video stream."""
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams",
          "-show_format", "-of", "json", str(path)],
@@ -37,24 +37,24 @@ def probe(path):
     num, den = st["r_frame_rate"].split("/")
     fps = float(num) / float(den)
     n = int(st.get("nb_frames") or 0)
-    if not n:  # algunos contenedores no lo traen; lo derivamos de la duracion
+    if not n:  # some containers don't include it; derive it from the duration
         dur = float(json.loads(out)["format"].get("duration", 0))
         n = int(dur * fps)
     return int(st["width"]), int(st["height"]), fps, n
 
 
 def frame_reader(path, w, h, scale_w=None):
-    """Itera frames BGR uint8, opcionalmente reescalados a scale_w de ancho.
+    """Iterates BGR uint8 frames, optionally rescaled to scale_w wide.
 
-    El alto escalado se lo pasamos explicito al filtro (scale=W:H), no via
-    'scale=W:-2'. El -2 le deja el redondeo a ffmpeg, y su formula no siempre
-    coincide con la nuestra (round(h*w_new/w)//2*2): en aspectos que no dividen
-    parejo pueden diferir en un par de filas (medido: 720x1280->480 da 852 acá
-    contra 854 de ffmpeg). Esa diferencia desalinea cada lectura del pipe raw
-    con el tamano real de frame que ffmpeg produce, y el corrimiento se
-    acumula frame a frame -- se ve como la imagen "rodando" verticalmente,
-    cada vez peor, horneado en el archivo de salida. Forzar el alto exacto
-    saca la ambiguedad: ffmpeg escala a lo que le pedimos, sin adivinar.
+    We pass the scaled height explicitly to the filter (scale=W:H), not via
+    'scale=W:-2'. -2 leaves the rounding to ffmpeg, and its formula doesn't
+    always match ours (round(h*w_new/w)//2*2): on aspect ratios that don't
+    divide evenly they can differ by a couple of rows (measured: 720x1280->480
+    gives 852 here vs. 854 from ffmpeg). That mismatch desyncs every raw-pipe
+    read from the actual frame size ffmpeg produces, and the drift accumulates
+    frame after frame -- it shows up as the image "rolling" vertically, worse
+    and worse, baked into the output file. Forcing the exact height removes the
+    ambiguity: ffmpeg scales to what we ask, no guessing.
     """
     ow, oh = (scale_w, int(round(h * scale_w / w)) // 2 * 2) if scale_w and scale_w != w else (w, h)
     vf = ["-vf", f"scale={ow}:{oh}"] if scale_w and scale_w != w else []
@@ -68,11 +68,11 @@ def frame_reader(path, w, h, scale_w=None):
             buf = p.stdout.read(nbytes)
             if len(buf) < nbytes:
                 break
-            # bytearray para que el array salga escribible (frombuffer da read-only)
+            # bytearray so the array comes out writable (frombuffer gives read-only)
             yield np.frombuffer(bytearray(buf), np.uint8).reshape(oh, ow, 3)
     finally:
-        # al cortar antes de tiempo (--frames) el decoder recibe SIGPIPE; lo
-        # matamos nosotros para no ensuciar la salida con errores de muxer
+        # cutting short (--frames) makes the decoder receive SIGPIPE; we kill
+        # it ourselves so it doesn't pollute the output with muxer errors
         if p.poll() is None:
             p.terminate()
         p.stdout.close()
@@ -81,19 +81,21 @@ def frame_reader(path, w, h, scale_w=None):
 
 def open_writer(out_path, w, h, fps, crf):
     """
-    Abre un ffmpeg que consume rawvideo BGR por stdin y codifica SOLO video (sin
-    audio, sin segundo input). El audio se pega despues con mux_audio().
+    Opens an ffmpeg process that consumes raw BGR video over stdin and encodes
+    ONLY video (no audio, no second input). Audio is attached afterwards by
+    mux_audio().
 
-    Por que separado: un ffmpeg con dos inputs (el pipe lento de frames + el archivo
-    original para el audio) mas '-shortest' acumula RAM sin limite mientras el
-    productor de frames sea mas lento que el consumo del encoder -- confirmado con un
-    experimento controlado (tools sueltos, 2026-08-06): a 1280x720 con audio+shortest
-    quedaba en ~300MB de working set incluso en una prueba de 40s; en produccion a 4K
-    esto llego a 6-9GB de RSS y tiro el sistema por OOM, tanto con libx264 (medium y
-    fast) como con NVENC. Sin el segundo input ni -shortest, el mismo test quedo en
-    ~47MB estable. La causa exacta parece ser como ffmpeg interlava/buferea paquetes
-    de dos inputs con backpressure interno; separar el muxeo de audio lo evita del
-    todo, ademas de que el remux final con -c copy es casi instantaneo.
+    Why separate: an ffmpeg process with two inputs (the slow frame pipe + the
+    original file for audio) plus '-shortest' accumulates RAM without bound
+    while the frame producer is slower than the encoder's consumption --
+    confirmed with a controlled experiment (standalone tools, 2026-08-06): at
+    1280x720 with audio+shortest it stayed at ~300MB of working set even in a
+    40s test; in production at 4K this reached 6-9GB of RSS and OOM-killed the
+    system, both with libx264 (medium and fast) and with NVENC. Without the
+    second input or -shortest, the same test stayed stable at ~47MB. The exact
+    cause seems to be how ffmpeg interleaves/buffers packets from two inputs
+    with internal backpressure; separating out the audio mux avoids it
+    entirely, and the final remux with -c copy is nearly instant anyway.
     """
     nvenc = "h264_nvenc" if w <= 4096 else "hevc_nvenc"
     cmd = ["ffmpeg", "-y", "-v", "error",
@@ -106,9 +108,9 @@ def open_writer(out_path, w, h, fps, crf):
 
 
 def mux_audio(video_path, src_path, out_path):
-    """Pega el audio de src_path (si tiene) al video ya codificado, con -c copy
-    (remux, no reencodea nada -- rapido). Si src_path no tiene audio, el resultado
-    queda igual al video de entrada."""
+    """Attaches src_path's audio (if any) to the already-encoded video with
+    -c copy (remux, no re-encoding -- fast). If src_path has no audio, the
+    result is identical to the input video."""
     cmd = ["ffmpeg", "-y", "-v", "error",
            "-i", str(video_path), "-i", str(src_path),
            "-map", "0:v", "-map", "1:a?", "-c", "copy", "-movflags", "+faststart",
@@ -117,11 +119,11 @@ def mux_audio(video_path, src_path, out_path):
 
 
 # --------------------------------------------------------------------------
-# Profundidad
+# Depth
 # --------------------------------------------------------------------------
 
 class DepthEstimator:
-    """Depth Anything V2. Devuelve profundidad INVERSA (mayor = mas cerca)."""
+    """Depth Anything V2. Returns INVERSE depth (higher = closer)."""
 
     SIZES = {
         "small": "depth-anything/Depth-Anything-V2-Small-hf",
@@ -131,7 +133,7 @@ class DepthEstimator:
 
     @classmethod
     def resolve(cls, size, model_path=None):
-        """Prefiere pesos locales; si no hay, cae al repo de Hugging Face."""
+        """Prefers local weights; falls back to the Hugging Face repo if absent."""
         if model_path:
             return str(model_path)
         local = Path(__file__).parent / "models" / cls.SIZES[size].split("/")[-1]
@@ -150,14 +152,15 @@ class DepthEstimator:
 
     @torch.inference_mode()
     def forward_tensor(self, bgr):
-        """Como __call__, pero se queda en GPU (float32 HxW). La usa el pipeline
-        de produccion en stereo3d.py para no bajar la profundidad a CPU antes de
-        normalizarla y calcular la disparidad (ver DepthNormalizer.call_tensor y
-        make_stereo_from_tensor)."""
+        """Same as __call__, but stays on GPU (float32 HxW). Used by the
+        production pipeline in stereo3d.py to avoid bringing depth down to CPU
+        before normalizing it and computing disparity (see
+        DepthNormalizer.call_tensor and make_stereo_from_tensor)."""
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-        # device=self.device: este DPTImageProcessor (transformers >= backend torchvision)
-        # sube el tensor antes de resize/rescale/normalize, asi que las tres corren en GPU
-        # en vez de CPU (punto 5 del plan de optimizacion, ver NOTES.md).
+        # device=self.device: this DPTImageProcessor (transformers >= torchvision
+        # backend) uploads the tensor before resize/rescale/normalize, so all
+        # three run on GPU instead of CPU (item 5 of the optimization plan, see
+        # NOTES.md).
         inp = self.proc(images=rgb, return_tensors="pt", device=self.device)
         px = inp["pixel_values"].to(self.device, self.dtype)
         pred = self.model(pixel_values=px).predicted_depth  # (1, h, w)
@@ -167,16 +170,17 @@ class DepthEstimator:
         return pred
 
     def __call__(self, bgr):
-        """bgr uint8 HxWx3 -> float32 HxW de profundidad inversa, en CPU/numpy.
-        Interfaz estable: la usan varios scripts de tools/ (ver README_AGENTE.md)."""
+        """bgr uint8 HxWx3 -> float32 HxW inverse depth, on CPU/numpy.
+        Stable interface: used by several tools/ scripts (see README_AGENTE.md)."""
         return self.forward_tensor(bgr).cpu().numpy()
 
 
 class DepthNormalizer:
     """
-    Depth Anything es invariante a escala: cada frame sale con su propio rango,
-    lo que produce parpadeo al normalizar frame a frame. Suavizamos los
-    percentiles (no el mapa) con EMA: estabiliza sin generar ghosting.
+    Depth Anything is scale-invariant: each frame comes out with its own
+    range, which produces flicker when normalizing frame by frame. We smooth
+    the percentiles (not the map) with an EMA: stabilizes without introducing
+    ghosting.
     """
 
     def __init__(self, alpha=0.1, lo_pct=1.0, hi_pct=99.0):
@@ -199,9 +203,9 @@ class DepthNormalizer:
             self.hi = (1 - a) * self.hi + a * hi
 
     def call_tensor(self, d_t):
-        """Como __call__, pero d_t es un tensor GPU y el percentil se calcula ahi
-        (sobre 1 de cada 16 pixeles: alcanza para estabilizar y evita el limite de
-        torch.quantile en tensores grandes). Devuelve un tensor GPU."""
+        """Same as __call__, but d_t is a GPU tensor and the percentile is
+        computed there (over 1 in every 16 pixels: enough to stabilize, and
+        avoids torch.quantile's limit on large tensors). Returns a GPU tensor."""
         sample = d_t.reshape(-1)[::16]
         lo = torch.quantile(sample, self.lo_pct / 100.0).item()
         hi = torch.quantile(sample, self.hi_pct / 100.0).item()
@@ -211,20 +215,20 @@ class DepthNormalizer:
 
 
 # --------------------------------------------------------------------------
-# Sintesis estereo (DIBR)
+# Stereo synthesis (DIBR)
 # --------------------------------------------------------------------------
 
 def warp_eye(img_t, disp_t, sign, depth_t):
     """
-    Warp hacia adelante de una vista. Resuelve oclusiones con z-buffer:
-    ante dos origenes que caen en el mismo destino, gana el mas cercano.
+    Forward warp of one view. Resolves occlusions with a z-buffer: when two
+    sources land on the same destination, the closer one wins.
 
-    img_t   (H,W,3) float32 en GPU
-    disp_t  (H,W)   desplazamiento en pixeles (magnitud media, sin signo)
-    sign    +1 para ojo izquierdo, -1 para el derecho
-    depth_t (H,W)   profundidad normalizada, 1 = mas cerca
+    img_t   (H,W,3) float32 on GPU
+    disp_t  (H,W)   pixel displacement (unsigned magnitude)
+    sign    +1 for the left eye, -1 for the right
+    depth_t (H,W)   normalized depth, 1 = closest
 
-    Devuelve (imagen_warpeada, mascara_de_huecos).
+    Returns (warped_image, hole_mask).
     """
     H, W, _ = img_t.shape
     dev = img_t.device
@@ -240,11 +244,11 @@ def warp_eye(img_t, disp_t, sign, depth_t):
     d = depth_t.reshape(-1)
     v = valid.reshape(-1)
 
-    # z-buffer: profundidad maxima (= mas cercano) que llega a cada destino
+    # z-buffer: max depth (= closest) that reaches each destination
     zbuf = torch.full((H * W,), -1.0, device=dev)
     zbuf.scatter_reduce_(0, flat[v], d[v], reduce="amax", include_self=True)
 
-    # solo escribe el origen que gano el z-buffer en su destino
+    # only writes the source that won the z-buffer at its destination
     wins = v & (d >= zbuf.gather(0, flat) - 1e-6)
 
     out = torch.zeros((H * W, 3), device=dev)
@@ -257,11 +261,13 @@ def warp_eye(img_t, disp_t, sign, depth_t):
 
 def fill_holes(img, hole):
     """
-    Rellena las desoclusiones. Telea sobre huecos ya pequenos gracias al blur.
+    Fills the disocclusions. Inpainting works well on already-small holes
+    thanks to the blur.
 
-    Es la implementacion original y quedo como linea base: la usa perfil.py y se
-    puede pedir con --fill telea. Para produccion esta fill_holes_directional,
-    que es mas correcta y ~300x mas barata; ver la explicacion alla.
+    This is the original implementation and stays around as a baseline: used
+    by perfil.py and available via --fill telea. Production uses
+    fill_holes_directional instead, which is more correct and ~300x cheaper;
+    see the explanation there.
     """
     if not hole.any():
         return img
@@ -272,11 +278,11 @@ def fill_holes(img, hole):
 
 def _sweep_from_left(img_t, valid):
     """
-    Para cada pixel copia el ultimo valido que tenga a su izquierda (o el propio,
-    si ya lo es). Es un cummax sobre el indice de columna: una pasada, sin bucles.
+    For each pixel, copies the last valid one to its left (or itself, if
+    already valid). It's a cummax over the column index: one pass, no loops.
 
-    Devuelve (imagen, alcanzado); 'alcanzado' es False donde no habia ningun
-    pixel valido a la izquierda, o sea contra el borde del cuadro.
+    Returns (image, reached); 'reached' is False where there was no valid
+    pixel to the left at all, i.e. against the frame's edge.
     """
     H, W, _ = img_t.shape
     idx = torch.arange(W, device=img_t.device).view(1, W).expand(H, W)
@@ -289,31 +295,33 @@ def _sweep_from_left(img_t, valid):
 
 def fill_holes_directional(img_t, hole_t, sign):
     """
-    Rellena las desoclusiones copiando el fondo, sin difundir desde el objeto de
-    adelante. Todo en GPU, sobre el tensor que ya devolvio warp_eye.
+    Fills disocclusions by copying the background, without diffusing from the
+    foreground object. Entirely on GPU, on the tensor warp_eye already
+    returned.
 
-    Por que no alcanza con inpaint: al warpear el ojo con signo 's' el primer
-    plano se corre hacia 's' y destapa fondo del lado contrario. O sea que el
-    hueco NO es un dano aleatorio en la imagen -- tiene fondo de un lado y sujeto
-    del otro, siempre los mismos. Telea difunde desde todo el contorno, asi que
-    arrastra el color del sujeto hacia adentro de una region que geometricamente
-    es fondo: ese es el halo que se ve como "lluvia" pegada a los bordes
-    (confirmado en el casco el 2026-08-05). Barrer desde el lado del fondo copia
-    lo que corresponde, y de paso evita el ida y vuelta a CPU.
+    Why inpainting isn't enough: when warping the eye with sign 's', the
+    foreground shifts towards 's' and uncovers background on the opposite
+    side. That means the hole is NOT random image damage -- it has background
+    on one side and subject on the other, always the same ones. Telea diffuses
+    from the entire hole boundary, so it drags the subject's color into a
+    region that's geometrically background: that's the halo that looks like
+    "rain" stuck to the edges (confirmed in the headset on 2026-08-05).
+    Sweeping from the background side copies what actually belongs there, and
+    also avoids the round trip to CPU.
     """
     if not bool(hole_t.any()):
         return img_t
 
     valid = ~hole_t
-    # Espejamos el ojo derecho para tener un solo caso: rellenar desde la izquierda.
+    # Mirror the right eye to have a single case: fill from the left.
     if sign < 0:
         img_t, valid = torch.flip(img_t, [1]), torch.flip(valid, [1])
 
     out, reached = _sweep_from_left(img_t, valid)
 
-    # Contra el borde del cuadro no hay fondo de ese lado (los pixeles quedaron
-    # fuera de la imagen original). Solo para esos se barre al reves: es el unico
-    # caso donde no existe una eleccion geometricamente correcta.
+    # Against the frame edge there's no background on that side (those pixels
+    # fell outside the original image). Only for those we sweep the other way:
+    # it's the one case with no geometrically correct choice.
     if not bool(reached.all()):
         back, _ = _sweep_from_left(torch.flip(out, [1]), torch.flip(reached, [1]))
         out = torch.where(reached.unsqueeze(-1), out, torch.flip(back, [1]))
@@ -322,8 +330,9 @@ def fill_holes_directional(img_t, hole_t, sign):
 
 
 def _synth_eyes(img_t, disp_t, sgn_t, depth_t, device, fill):
-    """Warp + relleno para ambos ojos, ya con todo en tensores GPU. Comun a
-    make_stereo (entrada numpy) y make_stereo_from_tensor (entrada GPU)."""
+    """Warp + fill for both eyes, with everything already on GPU tensors.
+    Shared by make_stereo (numpy input) and make_stereo_from_tensor (GPU
+    input)."""
     eyes = []
     for s in (+1.0, -1.0):
         out_t, hole_t = warp_eye(img_t, disp_t * sgn_t, s, depth_t)
@@ -333,27 +342,28 @@ def _synth_eyes(img_t, disp_t, sgn_t, depth_t, device, fill):
         else:
             out_t = fill_holes_directional(out_t, hole_t, s)
             eyes.append(out_t.clamp(0, 255).byte().cpu().numpy())
-    return eyes  # [izquierdo, derecho]
+    return eyes  # [left, right]
 
 
 def make_stereo(bgr, dn, max_disp, convergence, blur_sigma, device,
                 fill="directional"):
     """
-    dn: profundidad normalizada 0..1 (1 = mas cerca), numpy.
+    dn: normalized depth 0..1 (1 = closest), numpy.
 
-    Disparidad geometrica: x_izq - x_der = f*b/Z, o sea crece con la cercania.
-    Restar 'convergence' fija el plano de pantalla (disparidad cero) a esa
-    profundidad: lo mas cerca sale hacia el espectador, lo mas lejos se hunde.
+    Geometric disparity: x_left - x_right = f*b/Z, i.e. it grows with
+    closeness. Subtracting 'convergence' fixes the screen plane (zero
+    disparity) at that depth: what's closest pops toward the viewer, what's
+    farthest sinks back.
 
-    Interfaz estable (numpy de punta a punta): la usan varios scripts de
-    tools/ (cmp_gt, cmp_vr180, ovda_test). El pipeline de produccion en
-    stereo3d.py usa make_stereo_from_tensor, que hace el mismo calculo sin
-    bajar nada a CPU antes de tiempo.
+    Stable interface (numpy end to end): used by several tools/ scripts
+    (cmp_gt, cmp_vr180, ovda_test). The production pipeline in stereo3d.py
+    uses make_stereo_from_tensor, which does the same computation without
+    bringing anything down to CPU ahead of time.
     """
     half = 0.5 * max_disp * (dn - convergence)
 
-    # Suavizar la disparidad encoge muchisimo las desoclusiones. Es el mayor
-    # golpe de calidad del pipeline; cuesta un poco de nitidez geometrica.
+    # Smoothing the disparity shrinks disocclusions a lot. It's the pipeline's
+    # biggest quality trade-off; costs a bit of geometric sharpness.
     if blur_sigma > 0:
         half = cv2.GaussianBlur(half, (0, 0),
                                 sigmaX=blur_sigma, sigmaY=blur_sigma * 0.5)
@@ -374,8 +384,8 @@ def _gaussian_kernel1d(sigma, device):
 
 
 def gaussian_blur_gpu(x_t, sigma_x, sigma_y):
-    """Blur separable en GPU, equivalente a cv2.GaussianBlur(ksize=(0,0)).
-    x_t: (H,W) float32. Padding reflejado como el default de OpenCV."""
+    """Separable blur on GPU, equivalent to cv2.GaussianBlur(ksize=(0,0)).
+    x_t: (H,W) float32. Reflected padding, same as OpenCV's default."""
     if sigma_x <= 0:
         return x_t
     kx = _gaussian_kernel1d(sigma_x, x_t.device)
@@ -392,9 +402,10 @@ def gaussian_blur_gpu(x_t, sigma_x, sigma_y):
 
 def make_stereo_from_tensor(bgr, dn_t, max_disp, convergence, blur_sigma, device,
                             fill="directional"):
-    """Igual que make_stereo, pero dn_t ya es un tensor GPU (de
-    DepthNormalizer.call_tensor): la disparidad y el blur se calculan en GPU y
-    solo bgr sube a la placa (puntos 2-4 del plan de optimizacion, ver NOTES.md)."""
+    """Same as make_stereo, but dn_t is already a GPU tensor (from
+    DepthNormalizer.call_tensor): disparity and blur are computed on GPU and
+    only bgr is uploaded to the card (items 2-4 of the optimization plan, see
+    NOTES.md)."""
     half_t = 0.5 * max_disp * (dn_t - convergence)
     if blur_sigma > 0:
         half_t = gaussian_blur_gpu(half_t, blur_sigma, blur_sigma * 0.5)
@@ -407,18 +418,18 @@ def make_stereo_from_tensor(bgr, dn_t, max_disp, convergence, blur_sigma, device
 
 
 # --------------------------------------------------------------------------
-# Empaquetado
+# Packing
 # --------------------------------------------------------------------------
 
 def build_vr180_maps(w, h, out_size, hfov_deg):
     """
-    Proyecta el frame rectilineo sobre un lienzo equirectangular de 180x180.
-    El video plano queda como una pantalla flotante dentro del casco.
+    Projects the rectilinear frame onto a 180x180 equirectangular canvas.
+    The flat video ends up as a floating screen inside the headset.
     """
     u = (np.arange(out_size) + 0.5) / out_size
     v = (np.arange(out_size) + 0.5) / out_size
-    lon = (u - 0.5) * np.pi          # -90..90 grados
-    lat = (0.5 - v) * np.pi          # -90..90 grados
+    lon = (u - 0.5) * np.pi          # -90..90 degrees
+    lat = (0.5 - v) * np.pi          # -90..90 degrees
     lon, lat = np.meshgrid(lon, lat)
 
     x = np.cos(lat) * np.sin(lon)
@@ -436,7 +447,7 @@ def build_vr180_maps(w, h, out_size, hfov_deg):
 
 
 def pack(left, right, fmt, vr_maps=None):
-    """Combina las dos vistas en el frame de salida."""
+    """Combines the two views into the output frame."""
     h, w = left.shape[:2]
     if fmt == "sbs":
         return np.hstack([left, right])
@@ -447,7 +458,7 @@ def pack(left, right, fmt, vr_maps=None):
         hh = h // 2
         return np.vstack([cv2.resize(left, (w, hh)), cv2.resize(right, (w, hh))])
     if fmt == "anaglyph":
-        # rojo-cian dubois simplificado: R del ojo izq, G/B del derecho
+        # simplified red-cyan Dubois: R from the left eye, G/B from the right
         out = right.copy()
         out[:, :, 2] = left[:, :, 2]
         return out
@@ -456,14 +467,14 @@ def pack(left, right, fmt, vr_maps=None):
         el = cv2.remap(left, mx, my, cv2.INTER_LINEAR, borderValue=(0, 0, 0))
         er = cv2.remap(right, mx, my, cv2.INTER_LINEAR, borderValue=(0, 0, 0))
         return np.hstack([el, er])
-    raise ValueError(f"formato desconocido: {fmt}")
+    raise ValueError(f"unknown format: {fmt}")
 
 
 # --------------------------------------------------------------------------
 
 def main():
     ap = argparse.ArgumentParser(
-        description="Convierte video 2D en estereoscopico 3D / VR180.")
+        description="Converts a 2D video into stereoscopic 3D / VR180.")
     ap.add_argument("input", type=Path)
     ap.add_argument("-o", "--output", type=Path, default=None)
     ap.add_argument("--format", default="sbs-half",
@@ -471,35 +482,35 @@ def main():
     ap.add_argument("--model", default="base",
                     choices=["small", "base", "large", "ovda-c16", "ovda-c8"])
     ap.add_argument("--model-path", default=None,
-                    help="ruta a pesos locales (por defecto busca ./models/, "
-                         "y si no descarga de Hugging Face)")
+                    help="path to local weights (defaults to ./models/, "
+                         "downloads from Hugging Face otherwise)")
     ap.add_argument("--width", type=int, default=None,
-                    help="reescalar el ancho de entrada (baja VRAM y acelera)")
+                    help="rescale the input width (lowers VRAM and speeds things up)")
     ap.add_argument("--max-disp", type=float, default=0.022,
-                    help="disparidad maxima como fraccion del ancho (0.015-0.035)")
+                    help="max disparity as a fraction of width (0.015-0.035)")
     ap.add_argument("--convergence", type=float, default=0.4,
-                    help="0=todo sale de la pantalla, 1=todo se hunde")
+                    help="0=everything pops out of the screen, 1=everything sinks in")
     ap.add_argument("--disp-blur", type=float, default=None,
-                    help="sigma del suavizado de disparidad en px (def: ancho*0.006)")
+                    help="disparity smoothing sigma in px (default: width*0.006)")
     ap.add_argument("--depth-ema", type=float, default=0.1,
-                    help="suavizado temporal de la normalizacion (menor = mas estable)")
+                    help="temporal smoothing of normalization (lower = more stable)")
     ap.add_argument("--fill", default="directional", choices=["directional", "telea"],
-                    help="relleno de desoclusiones: directional (GPU, copia el fondo) "
-                         "o telea (cv2.inpaint, el original: mas lento y deja halo)")
-    ap.add_argument("--vr-size", type=int, default=1920, help="lado por ojo en vr180")
-    ap.add_argument("--vr-fov", type=float, default=65.0, help="FOV horizontal asumido")
+                    help="disocclusion fill: directional (GPU, copies the background) "
+                         "or telea (cv2.inpaint, the original: slower and leaves a halo)")
+    ap.add_argument("--vr-size", type=int, default=1920, help="per-eye side length in vr180")
+    ap.add_argument("--vr-fov", type=float, default=65.0, help="assumed horizontal FOV")
     ap.add_argument("--crf", type=int, default=18)
-    ap.add_argument("--frames", type=int, default=0, help="solo N frames (prueba)")
+    ap.add_argument("--frames", type=int, default=0, help="only N frames (test)")
     ap.add_argument("--fp32", action="store_true")
     ap.add_argument("--cpu", action="store_true")
     args = ap.parse_args()
 
     if not args.input.exists():
-        sys.exit(f"no existe: {args.input}")
+        sys.exit(f"does not exist: {args.input}")
 
     device = "cpu" if args.cpu else ("cuda" if torch.cuda.is_available() else "cpu")
     if device == "cpu":
-        print("[!] sin CUDA, usando CPU (va a ser lento)", file=sys.stderr)
+        print("[!] no CUDA, using CPU (this will be slow)", file=sys.stderr)
 
     w0, h0, fps, n0 = probe(args.input)
     w = args.width or w0
@@ -513,13 +524,13 @@ def main():
     blur = args.disp_blur if args.disp_blur is not None else w * 0.006
 
     is_ovda = args.model.startswith("ovda")
-    print(f"entrada   {w0}x{h0} @ {fps:.2f}fps, {n0} frames")
-    print(f"proceso   {w}x{h}, modelo={args.model}, device={device}")
+    print(f"input     {w0}x{h0} @ {fps:.2f}fps, {n0} frames")
+    print(f"process   {w}x{h}, model={args.model}, device={device}")
     if not is_ovda:
-        print(f"pesos     {DepthEstimator.resolve(args.model, args.model_path)}")
-    print(f"estereo   disp_max={max_disp_px:.1f}px  conv={args.convergence}  "
+        print(f"weights   {DepthEstimator.resolve(args.model, args.model_path)}")
+    print(f"stereo    disp_max={max_disp_px:.1f}px  conv={args.convergence}  "
           f"blur={blur:.1f}px  fill={args.fill}")
-    print(f"salida    {out}  [{args.format}]")
+    print(f"output    {out}  [{args.format}]")
 
     if is_ovda:
         from ovda_depth import OVDADepthEstimator
@@ -561,9 +572,9 @@ def main():
     mux_audio(video_only, args.input, out)
     video_only.unlink()
 
-    print(f"listo -> {out}")
+    print(f"done -> {out}")
     if args.format == "vr180":
-        print("para que un visor lo reconozca como VR180, inyecta metadata:")
+        print("for a viewer to recognize it as VR180, inject metadata:")
         print("  https://github.com/google/spatial-media")
 
 

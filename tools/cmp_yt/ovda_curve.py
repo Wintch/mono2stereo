@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Recalcula la curva de jitter por-frame de oVDA a partir de los .tiff crudos ya guardados,
-sin volver a correr el modelo. Sirve para ver si el jitter esta concentrado en algun frame
-puntual (p.ej. un corte de escena) o distribuido parejo."""
+"""Recomputes oVDA's per-frame jitter curve from the raw .tiff files already
+saved, without re-running the model. Useful to see whether the jitter is
+concentrated at one specific frame (e.g. a scene cut) or spread evenly."""
 import sys
 from pathlib import Path
 
@@ -9,8 +9,8 @@ import cv2
 import numpy as np
 import tifffile
 
-FRAMES_DIR = Path("./tools/cmp_yt/frames")
-RAW_DIR = Path("./tools/ovda_test/raw_out_yt")
+FRAMES_DIR = Path(__file__).resolve().parent / "frames"
+RAW_DIR = Path(__file__).resolve().parent.parent / "ovda_test" / "raw_out_yt"
 WARMUP = 200
 
 
@@ -58,18 +58,18 @@ def main():
 
     print("frame_idx(global),edge_jitter_mean")
     for k, v in enumerate(per_frame_edge):
-        global_idx = WARMUP + k  # el diff k corresponde al par (WARMUP+k, WARMUP+k+1)
-        marker = "  <-- CORTE DE ESCENA (286->291)" if 285 <= global_idx <= 291 else ""
+        global_idx = WARMUP + k  # diff k corresponds to the pair (WARMUP+k, WARMUP+k+1)
+        marker = "  <-- SCENE CUT (286->291)" if 285 <= global_idx <= 291 else ""
         print(f"{global_idx},{v:.4f}{marker}")
 
     print()
-    print(f"media general: {per_frame_edge.mean():.4f}")
+    print(f"overall mean: {per_frame_edge.mean():.4f}")
     cut_zone = per_frame_edge[(np.arange(len(per_frame_edge)) + WARMUP >= 285) &
                                (np.arange(len(per_frame_edge)) + WARMUP <= 291)]
     rest = per_frame_edge[~((np.arange(len(per_frame_edge)) + WARMUP >= 285) &
                              (np.arange(len(per_frame_edge)) + WARMUP <= 291))]
-    print(f"media en zona de corte (285-291): {cut_zone.mean():.4f}  (n={len(cut_zone)})")
-    print(f"media fuera de la zona de corte:   {rest.mean():.4f}  (n={len(rest)})")
+    print(f"mean in cut zone (285-291): {cut_zone.mean():.4f}  (n={len(cut_zone)})")
+    print(f"mean outside cut zone:      {rest.mean():.4f}  (n={len(rest)})")
 
 
 if __name__ == "__main__":

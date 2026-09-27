@@ -67,6 +67,20 @@ below — flat side-by-side, matching the source's native width for a landscape 
 
 Run `python stereo3d.py --help` for the complete list.
 
+## Watching the output in a headset
+
+All the in-headset A/B testing behind this project's findings was done with a self-built
+360/VR180 player (a patched `hello_xr`) running on an HP Reverb G2 under Linux/Monado — see
+[reverb-g2](https://github.com/Wintch/reverb-g2), specifically
+[docs/02-player-360.md](https://github.com/Wintch/reverb-g2/blob/main/docs/02-player-360.md).
+Any player that supports SBS/VR180 and lets you pick the projection per file should work; that
+one is just what these results were validated against.
+
+[`tools/view-in-headset.sh`](tools/view-in-headset.sh) wraps that player's `play360.sh` and works
+around the packing trap mentioned above: it forces the right projection/eye-layout flags instead
+of trusting the player's own filename/aspect-ratio guess, which is exactly what misreads a flat
+SBS output as VR180.
+
 ## Key findings so far
 
 This project has run a series of head-to-head comparisons — VRAM probes, PSNR/SSIM against real

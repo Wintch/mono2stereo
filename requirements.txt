@@ -1,14 +1,14 @@
-# Versiones exactas verificadas el 2026-08-04 sobre RTX 3060 Ti / driver 550 / CUDA 12.4.
+# Exact versions verified 2026-08-04 on RTX 3060 Ti / driver 550 / CUDA 12.4.
 #
-# ATENCION: torch y torchvision NO se instalan desde PyPI. Ver setup.sh.
-# Si dejas que pip resuelva "torch" contra PyPI se trae torch>=2.13 con las
-# librerias nvidia-*-cu13, que exigen driver >= 580 y fallan en silencio con
-# drivers 5xx. Hay que forzar el indice cu124.
+# WARNING: torch and torchvision are NOT installed from PyPI. See setup.sh.
+# If you let pip resolve "torch" against PyPI, it pulls torch>=2.13 with the
+# nvidia-*-cu13 libraries, which require driver >= 580 and fail silently on
+# 5xx drivers. You must force the cu124 index instead:
 #
 #   pip install --index-url https://download.pytorch.org/whl/cu124 \
 #       torch==2.6.0+cu124 torchvision==0.21.0+cu124
 #
-# Lo de abajo si sale de PyPI normal:
+# Everything below installs from regular PyPI:
 
 transformers==5.14.1
 opencv-python-headless==5.0.0.93

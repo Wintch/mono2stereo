@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Desenvuelve un ojo VR180 (asumido equirect 180x180, la misma convencion que usa
-build_vr180_maps en stereo3d.py) a una vista plana rectilinea, invirtiendo esa
-misma formula. Aproximacion: el archivo real usa una malla propietaria de
-YouTube ("ytmp"), no equirect puro -- se acepta el error geometrico.
+Unwraps a VR180 eye (assumed 180x180 equirect, the same convention
+build_vr180_maps in stereo3d.py uses) into a flat rectilinear view, inverting
+that same formula. Approximation: the real file uses YouTube's proprietary
+mesh ("ytmp"), not pure equirect -- the geometric error is accepted.
 """
 import cv2
 import numpy as np
@@ -46,4 +46,4 @@ if __name__ == "__main__":
     cv2.imwrite("test_flat_L.png", flat_L)
     cv2.imwrite("test_flat_R.png", flat_R)
     cv2.imwrite("test_flat_LR.png", np.hstack([flat_L, flat_R]))
-    print("listo")
+    print("done")

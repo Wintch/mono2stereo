@@ -1,13 +1,13 @@
 """
-Wrapper de oVDA (Online Video Depth Anything) con la misma interfaz que
-DepthEstimator en stereo3d.py: __call__(bgr) -> np.ndarray float32 HxW de
-profundidad inversa (mayor = mas cerca). A diferencia de DepthEstimator, mantiene
-un cache temporal entre llamadas -- hay que invocarlo en orden estricto de frames,
-un solo video a la vez.
+Wrapper for oVDA (Online Video Depth Anything) with the same interface as
+DepthEstimator in stereo3d.py: __call__(bgr) -> np.ndarray float32 HxW of
+inverse depth (higher = closer). Unlike DepthEstimator, it keeps a temporal
+cache between calls -- must be invoked in strict frame order, one video at a
+time.
 
-Requiere el codigo de oVDA en tools/ovda_test/ (src/, configs/, checkpoints/).
-Licencia mixta: la parte de Video Depth Anything es Apache 2.0, el resto es
-NC-SA-UHDV1.0 (no comercial) -- ver tools/ovda_test/LICENSE.
+Requires oVDA's code under tools/ovda_test/ (src/, configs/, checkpoints/).
+Mixed license: the Video Depth Anything part is Apache 2.0, the rest is
+NC-SA-UHDV1.0 (non-commercial) -- see tools/ovda_test/LICENSE.
 """
 import sys
 from pathlib import Path
@@ -81,7 +81,7 @@ class OVDADepthEstimator:
         depth_pred = depth_pred.squeeze(1).unflatten(0, (1, 1))
         depth = depth_pred.squeeze().float().cpu().numpy()
 
-        # actualizacion de cache, identica a lazy_forward en video_depth.py
+        # cache update, identical to lazy_forward in video_depth.py
         cache_size = self.cache_pos
         if cache_size == self.cache_size - 1:
             for key in self.input_cache:

@@ -1,0 +1,40 @@
+# Python environments (rebuild with `bash setup.sh`; contain absolute paths and
+# compiled extensions tied to a specific CUDA/Python combination)
+.venv/
+tools/*/.venv/
+__pycache__/
+*.pyc
+
+# Downloaded model weights (~467MB; setup.sh / stereo3d.py fetch these from
+# Hugging Face on first run if not present locally)
+models/
+
+# Video library: symlinks into a separate mount, personal footage — never meant
+# to be committed. No trailing slash: these are symlinks, not real directories,
+# so a trailing-slash pattern would silently fail to match them.
+/in
+/out
+archivo_historico/
+
+# Claude Code local tool state (not project source)
+.claude/
+
+# Third-party evaluation sandboxes (tools/*_test): each is a full clone of an
+# external research repo (with its OWN nested .git — 19G and 5.8G on disk) plus
+# venv, checkpoints, and generated probe output. Excluded wholesale: a nested
+# .git makes Git treat the path as an opaque embedded-repo gitlink, which
+# silently defeats any finer-grained ignore rule underneath it anyway. Findings
+# from these sandboxes are written up in docs/depth-model-comparison.md; the
+# PROBE.md/scripts themselves stay local only (clone the upstream repos to
+# reproduce, per the URLs in that doc).
+tools/m2svid_test/
+tools/ovda_test/
+
+# Comparison-script scratch output (tools/cmp_*): generated frames/heatmaps
+# from one-off model comparisons, plus a downloaded test clip, not source
+tools/cmp_gt/out/
+tools/cmp_vr180/out/
+tools/cmp_vr180/frames/
+tools/cmp_vr180/segment.mp4
+tools/cmp_vr180/*.png
+tools/cmp_yt/out/

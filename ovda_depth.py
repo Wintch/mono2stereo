@@ -37,7 +37,7 @@ class OVDADepthEstimator:
             config = yaml.safe_load(f)
         self.model = onlineVideoDepthAnything(**config["net"])
         ckpt = torch.load(_OVDA_DIR / "checkpoints" / Path(config["pretrained_path"]).name,
-                          map_location="cpu")
+                          map_location="cpu", weights_only=True)
         self.model.load_state_dict(ckpt)
         self.model.eval()
         self.model.to(device)

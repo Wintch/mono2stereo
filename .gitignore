@@ -42,3 +42,12 @@ tools/cmp_vr180/frames/
 tools/cmp_vr180/segment.mp4
 tools/cmp_vr180/*.png
 tools/cmp_yt/out/
+
+# Safety net: secrets and model weights never belong in git, wherever they end up
+.env
+*.env
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx

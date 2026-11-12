@@ -130,6 +130,13 @@ class DepthEstimator:
         "base": "depth-anything/Depth-Anything-V2-Base-hf",
         "large": "depth-anything/Depth-Anything-V2-Large-hf",
     }
+    # Pinned Hugging Face commits: a hub download always fetches exactly these weights,
+    # never whatever the repo's main branch points to later. Update deliberately.
+    REVISIONS = {
+        "depth-anything/Depth-Anything-V2-Small-hf": "5426e4f0f36572d16453bbda7a8389317b1bef99",
+        "depth-anything/Depth-Anything-V2-Base-hf": "b1958afc87fb45a9e3746cb387596094de553ed8",
+        "depth-anything/Depth-Anything-V2-Large-hf": "7581137eff8d4e94f6e796d3baea0e9fa79b22d2",
+    }
 
     @classmethod
     def resolve(cls, size, model_path=None):
@@ -146,9 +153,10 @@ class DepthEstimator:
         repo = self.resolve(size, model_path)
         self.device = device
         self.dtype = torch.float16 if (fp16 and device == "cuda") else torch.float32
-        self.proc = AutoImageProcessor.from_pretrained(repo)
+        rev = self.REVISIONS.get(repo)  # None for local weights
+        self.proc = AutoImageProcessor.from_pretrained(repo, revision=rev)
         self.model = AutoModelForDepthEstimation.from_pretrained(
-            repo, torch_dtype=self.dtype).to(device).eval()
+            repo, revision=rev, torch_dtype=self.dtype).to(device).eval()
 
     @torch.inference_mode()
     def forward_tensor(self, bgr):

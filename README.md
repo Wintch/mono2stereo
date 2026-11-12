@@ -13,8 +13,8 @@ fills the disocclusion holes left behind, and re-encodes with the original audio
 1. `ffmpeg` decodes the input to raw video.
 2. [Depth Anything V2](https://github.com/DepthAnything/Depth-Anything-V2) estimates an inverse
    depth map per frame (default). An alternative online model,
-   [oVDA](https://github.com/DepthAnything/Video-Depth-Anything) (`--model ovda-c16`/`ovda-c8`),
-   is also supported for content with slow, continuous camera pans.
+   [oVDA](https://github.com/FriedFeid/OnlineVideoDepthAnything) (online Video Depth Anything,
+   `--model ovda-c16`/`ovda-c8`; optional, see [Optional: oVDA](#optional-ovda)) is also supported for content with slow, continuous camera pans.
 3. The per-frame depth range is stabilized with an EMA over percentiles (not the raw map), to
    avoid flicker without introducing ghosting.
 4. DIBR: `disparity = max_disp * (normalized_depth - convergence)`. Each eye is forward-warped
@@ -66,6 +66,28 @@ below — flat side-by-side, matching the source's native width for a landscape 
 | `--cpu`, `--fp32` | off | Force CPU, or disable mixed precision. |
 
 Run `python stereo3d.py --help` for the complete list.
+
+Depth Anything V2 weights are fetched from Hugging Face at pinned commits (`DepthEstimator.REVISIONS`
+in `stereo3d.py`) unless they are already in `./models/`.
+
+### Optional: oVDA
+
+oVDA is not bundled and not installed by `setup.sh`. **Its license is mixed: the Video Depth
+Anything part is Apache 2.0, the rest is `NC-SA-UHDV1.0` (non-commercial).** Using
+`--model ovda-*` means accepting that license; the default models are not affected. To set it up
+at the commit this project was tested with:
+
+```bash
+git clone https://github.com/FriedFeid/OnlineVideoDepthAnything.git tools/ovda_test
+git -C tools/ovda_test checkout 4173c24e22f528062a0cf8ae235c58a5d4376a74
+# download oVDA_c16.pth / oVDA_c8.pth from https://huggingface.co/FriedFeid/oVDA into
+# tools/ovda_test/checkpoints/, then check them against the files tested here:
+sha256sum tools/ovda_test/checkpoints/*.pth
+# ea531d53a1135a443bafcf106a175b26a6519c05ccc1e994d74e46159e14b7cb  oVDA_c16.pth
+# af3788fbc6517704d3430ee1886f27e648b8d61e2da10b739b3bb59f4e8f585d  oVDA_c8.pth
+```
+
+Checkpoints are loaded with `torch.load(..., weights_only=True)`.
 
 ## Watching the output in a headset
 
@@ -123,4 +145,5 @@ items.
 
 MIT — see [LICENSE](LICENSE). Some vendored tooling under `tools/` (e.g. `tools/spatial-media`,
 a clone of Google's [spatial-media](https://github.com/google/spatial-media)) carries its own
-upstream license; see the respective subdirectory.
+upstream license; see the respective subdirectory. The optional oVDA model is a separate download
+under its own, partly non-commercial license (see [Optional: oVDA](#optional-ovda)).

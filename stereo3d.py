@@ -16,6 +16,7 @@ import argparse
 import json
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import cv2
@@ -28,7 +29,13 @@ import torch
 # --------------------------------------------------------------------------
 
 def probe(path):
-    """Returns (width, height, fps, n_frames) of the first video stream."""
+    """
+    Returns (width, height, fps, n_frames) of the first video stream.
+
+    Width and height are the ones of the decoded picture. A phone video is often
+    stored sideways with a rotation tag; ffmpeg applies the tag while decoding, so
+    for 90 and 270 degrees the frames come out with the two sides swapped.
+    """
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams",
          "-show_format", "-of", "json", str(path)],
@@ -40,7 +47,20 @@ def probe(path):
     if not n:  # some containers don't include it; derive it from the duration
         dur = float(json.loads(out)["format"].get("duration", 0))
         n = int(dur * fps)
-    return int(st["width"]), int(st["height"]), fps, n
+    w, h = int(st["width"]), int(st["height"])
+    rotation = next((sd["rotation"] for sd in st.get("side_data_list", [])
+                     if "rotation" in sd), 0)
+    if round(float(rotation)) % 180 == 90:
+        w, h = h, w
+    return w, h, fps, n
+
+
+def output_size(w, h, scale_w=None):
+    """Size the frames are processed at: scaled to scale_w if given, always even
+    (yuv420p, which every output uses, cannot store an odd width or height)."""
+    if scale_w and scale_w != w:
+        w, h = scale_w, int(round(h * scale_w / w))
+    return max(w // 2 * 2, 2), max(h // 2 * 2, 2)
 
 
 def frame_reader(path, w, h, scale_w=None):
@@ -56,30 +76,58 @@ def frame_reader(path, w, h, scale_w=None):
     and worse, baked into the output file. Forcing the exact height removes the
     ambiguity: ffmpeg scales to what we ask, no guessing.
     """
-    ow, oh = (scale_w, int(round(h * scale_w / w)) // 2 * 2) if scale_w and scale_w != w else (w, h)
-    vf = ["-vf", f"scale={ow}:{oh}"] if scale_w and scale_w != w else []
-    p = subprocess.Popen(
-        ["ffmpeg", "-v", "error", "-i", str(path), *vf,
-         "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
-        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=10**8)
+    ow, oh = output_size(w, h, scale_w)
+    vf = ["-vf", f"scale={ow}:{oh}"] if (ow, oh) != (w, h) else []
     nbytes = ow * oh * 3
-    try:
-        while True:
-            buf = p.stdout.read(nbytes)
-            if len(buf) < nbytes:
-                break
-            # bytearray so the array comes out writable (frombuffer gives read-only)
-            yield np.frombuffer(bytearray(buf), np.uint8).reshape(oh, ow, 3)
-    finally:
-        # cutting short (--frames) makes the decoder receive SIGPIPE; we kill
-        # it ourselves so it doesn't pollute the output with muxer errors
-        if p.poll() is None:
-            p.terminate()
-        p.stdout.close()
-        p.wait()
+    # A file and not a pipe: nobody reads it until the end, and a full pipe would
+    # block the decoder.
+    with tempfile.TemporaryFile() as err:
+        p = subprocess.Popen(
+            ["ffmpeg", "-v", "error", "-i", str(path), *vf,
+             "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+            stdout=subprocess.PIPE, stderr=err, bufsize=10**8)
+        try:
+            while True:
+                buf = p.stdout.read(nbytes)
+                if len(buf) < nbytes:
+                    break
+                # bytearray so the array comes out writable (frombuffer gives read-only)
+                yield np.frombuffer(bytearray(buf), np.uint8).reshape(oh, ow, 3)
+            p.wait()
+            err.seek(0)
+            msg = err.read().decode(errors="replace").strip()
+            if p.returncode or msg:
+                print(f"\n[!] ffmpeg reported errors while decoding {path}; the output "
+                      f"may be incomplete:\n{msg[-500:]}", file=sys.stderr)
+        finally:
+            # cutting short (--frames) makes the decoder receive SIGPIPE; we kill
+            # it ourselves, and its complaints about that are not shown
+            if p.poll() is None:
+                p.terminate()
+            p.stdout.close()
+            p.wait()
 
 
-def open_writer(out_path, w, h, fps, crf):
+def nvenc_works(codec):
+    """Encodes one small frame. ffmpeg lists NVENC even on machines that have no
+    NVIDIA GPU, so the only reliable check is to use it."""
+    return subprocess.run(
+        ["ffmpeg", "-v", "quiet", "-f", "lavfi", "-i", "color=s=640x360:d=0.04",
+         "-frames:v", "1", "-pix_fmt", "yuv420p", "-c:v", codec, "-f", "null", "-"],
+        stdin=subprocess.DEVNULL).returncode == 0
+
+
+def encoder_args(w, crf, encoder="auto"):
+    """ffmpeg video options: NVENC if it works on this machine, else the CPU
+    encoder. H.264 up to 4096 px wide (the NVENC limit), HEVC above."""
+    hevc = w > 4096
+    nvenc = "hevc_nvenc" if hevc else "h264_nvenc"
+    if encoder == "nvenc" or (encoder == "auto" and nvenc_works(nvenc)):
+        return ["-c:v", nvenc, "-preset", "p5", "-rc", "vbr", "-cq", str(crf)]
+    return ["-c:v", "libx265" if hevc else "libx264", "-preset", "medium", "-crf", str(crf)]
+
+
+def open_writer(out_path, w, h, fps, crf, encoder="auto"):
     """
     Opens an ffmpeg process that consumes raw BGR video over stdin and encodes
     ONLY video (no audio, no second input). Audio is attached afterwards by
@@ -97,11 +145,10 @@ def open_writer(out_path, w, h, fps, crf):
     with internal backpressure; separating out the audio mux avoids it
     entirely, and the final remux with -c copy is nearly instant anyway.
     """
-    nvenc = "h264_nvenc" if w <= 4096 else "hevc_nvenc"
     cmd = ["ffmpeg", "-y", "-v", "error",
            "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-r", f"{fps}",
            "-i", "-",
-           "-c:v", nvenc, "-preset", "p5", "-rc", "vbr", "-cq", str(crf),
+           *encoder_args(w, crf, encoder),
            "-pix_fmt", "yuv420p", "-movflags", "+faststart",
            str(out_path)]
     return subprocess.Popen(cmd, stdin=subprocess.PIPE, bufsize=10**8)
@@ -110,12 +157,19 @@ def open_writer(out_path, w, h, fps, crf):
 def mux_audio(video_path, src_path, out_path):
     """Attaches src_path's audio (if any) to the already-encoded video with
     -c copy (remux, no re-encoding -- fast). If src_path has no audio, the
-    result is identical to the input video."""
-    cmd = ["ffmpeg", "-y", "-v", "error",
-           "-i", str(video_path), "-i", str(src_path),
-           "-map", "0:v", "-map", "1:a?", "-c", "copy", "-movflags", "+faststart",
-           str(out_path)]
-    subprocess.run(cmd, check=True)
+    result is identical to the input video. Audio that the output container
+    cannot hold as it is gets converted to AAC."""
+    def cmd(*audio):
+        return ["ffmpeg", "-y", "-v", "error",
+                "-i", str(video_path), "-i", str(src_path),
+                "-map", "0:v", "-map", "1:a?", "-c", "copy", *audio,
+                "-movflags", "+faststart", str(out_path)]
+    first = subprocess.run(cmd(), capture_output=True, text=True)
+    if first.returncode:
+        print("[!] the audio cannot be copied as it is, converting it to AAC", file=sys.stderr)
+        if subprocess.run(cmd("-c:a", "aac", "-b:a", "256k")).returncode:
+            sys.exit(f"could not attach the audio:\n{first.stderr.strip()[-500:]}\n"
+                     f"the converted video, without audio, is in {video_path}")
 
 
 # --------------------------------------------------------------------------
@@ -167,8 +221,7 @@ class DepthEstimator:
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         # device=self.device: this DPTImageProcessor (transformers >= torchvision
         # backend) uploads the tensor before resize/rescale/normalize, so all
-        # three run on GPU instead of CPU (item 5 of the optimization plan, see
-        # NOTES.md).
+        # three run on GPU instead of CPU (docs/gpu-and-performance.md).
         inp = self.proc(images=rgb, return_tensors="pt", device=self.device)
         px = inp["pixel_values"].to(self.device, self.dtype)
         pred = self.model(pixel_values=px).predicted_depth  # (1, h, w)
@@ -179,7 +232,7 @@ class DepthEstimator:
 
     def __call__(self, bgr):
         """bgr uint8 HxWx3 -> float32 HxW inverse depth, on CPU/numpy.
-        Stable interface: used by several tools/ scripts (see README_AGENTE.md)."""
+        Stable interface: used by several tools/ scripts."""
         return self.forward_tensor(bgr).cpu().numpy()
 
 
@@ -273,7 +326,7 @@ def fill_holes(img, hole):
     thanks to the blur.
 
     This is the original implementation and stays around as a baseline: used
-    by perfil.py and available via --fill telea. Production uses
+    by tools/profile_pipeline.py and available via --fill telea. Production uses
     fill_holes_directional instead, which is more correct and ~300x cheaper;
     see the explanation there.
     """
@@ -412,8 +465,7 @@ def make_stereo_from_tensor(bgr, dn_t, max_disp, convergence, blur_sigma, device
                             fill="directional"):
     """Same as make_stereo, but dn_t is already a GPU tensor (from
     DepthNormalizer.call_tensor): disparity and blur are computed on GPU and
-    only bgr is uploaded to the card (items 2-4 of the optimization plan, see
-    NOTES.md)."""
+    only bgr is uploaded to the card (docs/gpu-and-performance.md)."""
     half_t = 0.5 * max_disp * (dn_t - convergence)
     if blur_sigma > 0:
         half_t = gaussian_blur_gpu(half_t, blur_sigma, blur_sigma * 0.5)
@@ -507,7 +559,9 @@ def main():
                          "or telea (cv2.inpaint, the original: slower and leaves a halo)")
     ap.add_argument("--vr-size", type=int, default=1920, help="per-eye side length in vr180")
     ap.add_argument("--vr-fov", type=float, default=65.0, help="assumed horizontal FOV")
-    ap.add_argument("--crf", type=int, default=18)
+    ap.add_argument("--crf", type=int, default=18, help="quality: lower = better and larger")
+    ap.add_argument("--encoder", default="auto", choices=["auto", "nvenc", "cpu"],
+                    help="video encoder: auto uses NVENC if it works, else libx264/libx265")
     ap.add_argument("--frames", type=int, default=0, help="only N frames (test)")
     ap.add_argument("--fp32", action="store_true")
     ap.add_argument("--cpu", action="store_true")
@@ -521,12 +575,14 @@ def main():
         print("[!] no CUDA, using CPU (this will be slow)", file=sys.stderr)
 
     w0, h0, fps, n0 = probe(args.input)
-    w = args.width or w0
-    h = int(round(h0 * w / w0)) // 2 * 2 if w != w0 else h0
+    w, h = output_size(w0, h0, args.width)
     total = min(n0, args.frames) if args.frames else n0
 
     out = args.output or args.input.with_name(
         f"{args.input.stem}_{args.format}.mp4")
+    if out.resolve() == args.input.resolve():
+        sys.exit("the output would overwrite the input: choose another -o")
+    out.parent.mkdir(parents=True, exist_ok=True)
 
     max_disp_px = args.max_disp * w
     blur = args.disp_blur if args.disp_blur is not None else w * 0.006
@@ -554,11 +610,11 @@ def main():
                        np.zeros((h, w, 3), np.uint8), args.format, vr_maps)
     oh, ow = probe_frame.shape[:2]
     video_only = out.with_name(out.stem + ".video_only" + out.suffix)
-    writer = open_writer(video_only, ow, oh, fps, args.crf)
+    writer = open_writer(video_only, ow, oh, fps, args.crf, args.encoder)
 
+    done = 0
     try:
-        for i, bgr in enumerate(frame_reader(args.input, w0, h0,
-                                             scale_w=w if w != w0 else None)):
+        for i, bgr in enumerate(frame_reader(args.input, w0, h0, scale_w=args.width)):
             if args.frames and i >= args.frames:
                 break
             if is_ovda:
@@ -570,20 +626,33 @@ def main():
                 left, right = make_stereo_from_tensor(
                     bgr, dn_t, max_disp_px, args.convergence, blur, device, args.fill)
             writer.stdin.write(pack(left, right, args.format, vr_maps).tobytes())
+            done += 1
             if i % 10 == 0 or i + 1 == total:
                 print(f"\r  frame {i+1}/{total}", end="", flush=True)
+    except BrokenPipeError:
+        pass  # the encoder died: its own message is already on screen, see below
     finally:
         print()
-        writer.stdin.close()
+        try:
+            writer.stdin.close()
+        except BrokenPipeError:
+            pass
         writer.wait()
+
+    if writer.returncode:
+        sys.exit(f"the video encoder failed after {done} frames "
+                 "(try --encoder cpu if the message above is about NVENC)")
+    if not done:
+        video_only.unlink(missing_ok=True)
+        sys.exit(f"no frames could be read from {args.input}")
 
     mux_audio(video_only, args.input, out)
     video_only.unlink()
 
     print(f"done -> {out}")
     if args.format == "vr180":
-        print("for a viewer to recognize it as VR180, inject metadata:")
-        print("  https://github.com/google/spatial-media")
+        print("for a viewer to recognize it as VR180, inject the metadata with")
+        print("tools/spatial-media: the command is in docs/format-comparison.md")
 
 
 if __name__ == "__main__":

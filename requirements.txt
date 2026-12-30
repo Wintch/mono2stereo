@@ -1,4 +1,5 @@
 # Exact versions verified 2026-08-04 on RTX 3060 Ti / driver 550 / CUDA 12.4.
+# Python 3.11 to 3.13 (numpy 2.4.4 needs 3.11).
 #
 # WARNING: torch and torchvision are NOT installed from PyPI. See setup.sh.
 # If you let pip resolve "torch" against PyPI, it pulls torch>=2.13 with the

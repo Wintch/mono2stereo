@@ -21,18 +21,25 @@ fills the disocclusion holes left behind, and re-encodes with the original audio
    with a z-buffer, and the disocclusion holes are filled with a directional GPU sweep from the
    background side (`--fill directional`, default — see [docs/gpu-and-performance.md](docs/gpu-and-performance.md)
    for why this replaced `cv2.inpaint`).
-5. `ffmpeg` re-encodes with NVENC and remuxes the original audio back in.
+5. `ffmpeg` re-encodes with NVENC (or with x264/x265 where NVENC does not work) and remuxes the
+   original audio back in.
 
 ## Quickstart
 
+You need Linux, Python 3.11 to 3.13 with `venv`, `ffmpeg` and `ffprobe`, and about 8 GB of free
+disk. On Debian 13: `sudo apt install git python3-venv ffmpeg`. An NVIDIA GPU with 4 GB or more is
+strongly recommended; without one everything still works, about 20 to 30 times slower.
+
 ```bash
+git clone https://github.com/Wintch/mono2stereo.git
+cd mono2stereo
 bash setup.sh
 ```
 
 This detects whether a CUDA-capable GPU is available (via `nvidia-smi`), creates a `.venv`,
 installs `torch`/`torchvision` from the correct index for your GPU, installs the rest of the
-dependencies, and runs a self-test. It downloads ~2.9 GB (mostly `torch`) and needs `ffmpeg` and
-`ffprobe` on `PATH`.
+dependencies, and runs a self-test. It downloads ~2.9 GB (mostly `torch`; much less without an
+NVIDIA GPU). The first conversion also downloads the depth model (about 400 MB for `base`).
 
 Try it on a few frames first:
 
@@ -63,7 +70,8 @@ below — flat side-by-side, matching the source's native width for a landscape 
 | `--vr-size`, `--vr-fov` | `1920`, `65.0` | Per-eye canvas size and assumed horizontal FOV, only for `--format vr180`. |
 | `--frames N` | all | Process only the first N frames — for quick iteration. |
 | `--model-path` | — | Local weights path; falls back to `./models/` then Hugging Face. |
-| `--cpu`, `--fp32` | off | Force CPU, or disable mixed precision. |
+| `--encoder` | `auto` | `auto` uses NVENC if it works on this machine and x264/x265 otherwise; `nvenc` and `cpu` force one. |
+| `--cpu`, `--fp32` | off | Run the depth model on the CPU, or disable mixed precision. |
 
 Run `python stereo3d.py --help` for the complete list.
 
@@ -99,7 +107,7 @@ Any player that supports SBS/VR180 and lets you pick the projection per file sho
 one is just what these results were validated against.
 
 [`tools/view-in-headset.sh`](tools/view-in-headset.sh) wraps that player's `play360.sh` and works
-around the packing trap mentioned above: it forces the right projection/eye-layout flags instead
+around the packing trap described in [docs/format-comparison.md](docs/format-comparison.md): it forces the right projection/eye-layout flags instead
 of trusting the player's own filename/aspect-ratio guess, which is exactly what misreads a flat
 SBS output as VR180.
 
@@ -130,6 +138,18 @@ See also [docs/gpu-and-performance.md](docs/gpu-and-performance.md) for GPU job 
 (suspend-to-RAM hanging CUDA, an ffmpeg RAM-leak trap) and the CPU-profiling work that made the
 pipeline ~10x faster, and [docs/known-issues.md](docs/known-issues.md) for open bugs and pending
 items.
+
+## Tests
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+They cover reading and writing video (rotated phone clips, odd sizes, damaged files, machines
+without NVENC, audio that has to be converted) and need neither a GPU nor the depth model. The
+scripts in `tools/cmp_*` and `tools/depth_jitter.py` are the ones behind the comparisons in `docs/`:
+they expect frames or clips that are not in the repository, and some need `scikit-image` or
+`tifffile`.
 
 ## Known limitations
 

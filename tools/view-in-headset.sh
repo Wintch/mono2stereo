@@ -6,7 +6,7 @@
 #   ./tools/view-in-headset.sh -w 60 out/short_sbs.mp4    wider virtual screen = more 3D
 #   ./tools/view-in-headset.sh -t 30 out/short_vr180_meta.mp4
 #
-# A wrapper around play360.sh (the reverb-g2-linux project). It exists for one reason: the
+# A wrapper around play360.sh (the reverb-g2 project). It exists for one reason: the
 # player guesses the projection from metadata -> filename -> aspect ratio, and with
 # stereo3d.py's outputs that chain fails in one specific, silent way:
 #
@@ -71,10 +71,10 @@ NAME=$(basename "$FILE" | tr '[:upper:]' '[:lower:]')
 # right, we let it work (and the MODE: banner then serves as an independent check).
 FLAGS=()
 case "$NAME" in
-	*vr180*|*360*) MODO="VR180 (player's own detection)" ;;
+	*vr180*|*360*) MODE="VR180 (player's own detection)" ;;
 	*)
 		if [ "$SIDE" -gt 0 ]; then
-			MODO="spherical per container metadata"
+			MODE="spherical per container metadata"
 		else
 			# Flat. Stereo layout from the filename; if the name says nothing, from proportions.
 			case "$NAME" in
@@ -83,7 +83,7 @@ case "$NAME" in
 				*) EYE=mono ;;
 			esac
 			FLAGS+=("-p" "flat" "-e" "$EYE")
-			MODO="flat $EYE (forced: no metadata, the aspect ratio would read as VR180)"
+			MODE="flat $EYE (forced: no metadata, the aspect ratio would read as VR180)"
 		fi
 		;;
 esac
@@ -113,7 +113,7 @@ fi
 [ -n "$SECONDS_TO_RUN" ] && FLAGS+=("-t" "$SECONDS_TO_RUN")
 
 echo "File    : $FILE  (${W}x${H})"
-echo "Mode    : $MODO"
+echo "Mode    : $MODE"
 [ -n "$SCREEN_FOV" ] && echo "Screen  : ${SCREEN_FOV} degrees of apparent width"
 echo "Command : $PLAY360 ${FLAGS[*]} ${EXTRA[*]} $FILE"
 echo

@@ -213,4 +213,4 @@ deterministic background copy; in normal motion they're about even. This is a ro
 a single 13-frame clip, not a verdict — but it repeats the pattern already seen with oVDA: no
 candidate so far has been an unqualified upgrade. **M2SVid is still unverified in a headset** (the
 headset was broken — a hardware fault, unrelated to this project — at the time this was tested; see
-[docs/known-issues.md](docs/known-issues.md)).
+[docs/known-issues.md](known-issues.md)).

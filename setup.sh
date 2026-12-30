@@ -14,8 +14,10 @@ say "Checking requirements"
 
 command -v python3 >/dev/null || die "python3 not found"
 PYV=$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])')
-python3 -c 'import sys; sys.exit(0 if (3,9)<=sys.version_info[:2]<=(3,13) else 1)' \
-  || die "python $PYV out of range; torch 2.6.0+cu124 ships wheels for 3.9-3.13"
+# 3.11 is the floor of the pinned numpy, 3.13 the ceiling of the pinned torch.
+python3 -c 'import sys; sys.exit(0 if (3,11)<=sys.version_info[:2]<=(3,13) else 1)' \
+  || die "python $PYV out of range: the pinned packages need 3.11, 3.12 or 3.13"
+python3 -c 'import ensurepip' 2>/dev/null || die "python3-venv not found (apt install python3-venv)"
 echo "  python      $PYV  ok"
 
 command -v ffmpeg  >/dev/null || die "ffmpeg not found  (apt install ffmpeg)"
@@ -89,6 +91,7 @@ done
 
 # ---------------------------------------------------------------- self-test
 say "Self-test"
+.venv/bin/python -m unittest discover -s tests
 .venv/bin/python - <<'PY'
 import torch, transformers, cv2, sys
 print(f"  torch        {torch.__version__}")
@@ -103,6 +106,8 @@ if ok:
     print("  matmul cuda  ok")
 else:
     print("  [!] no CUDA: stereo3d.py still runs, just very slowly")
+import stereo3d
+print(f"  encoder      {'NVENC' if stereo3d.nvenc_works('h264_nvenc') else 'CPU (libx264), NVENC does not work here'}")
 PY
 
 say "Done"
@@ -113,7 +118,7 @@ Try it on 20 frames before processing a whole video:
 
 Then the real run:
 
-  .venv/bin/python stereo3d.py YOUR_VIDEO.mp4 --format sbs-half
+  .venv/bin/python stereo3d.py YOUR_VIDEO.mp4 --format sbs --width 1920
 
 See README.md for the full parameter list, and docs/known-issues.md for known limitations.
 EOF

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-perfil.py - Measures how much each stage of stereo3d.py costs, separately.
+profile_pipeline.py - Measures how much each stage of stereo3d.py costs, separately.
 
 Doesn't modify anything: imports the pipeline's real functions and times them
 over real frames. Syncs CUDA at every boundary so GPU time isn't attributed to
 the following CPU stage.
 
 Usage:
-    .venv/bin/python perfil.py in/leblon.mp4 --width 2048 --frames 12
-    .venv/bin/python perfil.py in/leblon.mp4 --frames 12          # native 4K
+    .venv/bin/python tools/profile_pipeline.py in/leblon.mp4 --width 2048 --frames 12
+    .venv/bin/python tools/profile_pipeline.py in/leblon.mp4 --frames 12          # native 4K
 """
 import argparse
 import subprocess
@@ -126,7 +126,7 @@ def main():
     norm = S.DepthNormalizer(alpha=0.1)
     blur_sigma = w * 0.006
     # NOTE: make_stereo expects max_disp in PIXELS, not as a fraction of width.
-    # stereo3d.py:337 does this same conversion.
+    # main() in stereo3d.py does this same conversion.
     max_disp_px = a.max_disp * w
     print(f"max disparity: {max_disp_px:.1f} px  (blur sigma {blur_sigma:.1f} px)")
     vr_maps = S.build_vr180_maps(w, h, a.vr_size, 65.0) if a.format == "vr180" else None

@@ -4,7 +4,7 @@ Measures the temporal jitter of Depth Anything V2's raw depth map over a short
 segment of in/leblon.mp4, separating the edge region (high gradient) from the
 flat region. Goal: see whether the "jelly" look at subject edges comes from
 the depth model itself (no per-pixel smoothing) or from another stage. See
-"The game at the edges" in NOTES.md.
+docs/depth-model-comparison.md.
 
 Usage:
     .venv/bin/python tools/depth_jitter.py

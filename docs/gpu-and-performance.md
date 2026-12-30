@@ -51,7 +51,7 @@ harder.
 
 ## CPU profiling and the ~10x speedup
 
-Measured with `tools/perfil.py`, which imports the real functions from `stereo3d.py` and times each
+Measured with `tools/profile_pipeline.py`, which imports the real functions from `stereo3d.py` and times each
 pipeline stage with `torch.cuda.synchronize()` at every boundary (first frame discarded as CUDA
 warm-up).
 
@@ -113,7 +113,7 @@ without being a loss** — the disparity itself is bit-identical; what changed i
 was adding spurious contrast at exactly the edge where the eye reads depth, so some of the
 perceived "effect" was actually an artifact. If more intensity is wanted back, the free knob is the
 player's on-screen width control (see the SBS packing note in
-[docs/format-comparison.md](docs/format-comparison.md)), not `--max-disp`.
+[docs/format-comparison.md](format-comparison.md)), not `--max-disp`.
 
 ### Further GPU-side optimization (2026-08-08)
 
@@ -134,7 +134,7 @@ so the various `tools/` comparison scripts keep working; `stereo3d.py` itself us
 tensor-based path for Depth Anything V2 (oVDA still uses the numpy path — it doesn't have a tensor
 variant, since nothing needed it yet).
 
-Cumulative result, measured with `perfil.py --pipeline tensor`:
+Cumulative result, measured with `profile_pipeline.py --pipeline tensor`:
 
 | | 2048px | 4K native |
 |---|---|---|
@@ -151,7 +151,7 @@ at 4K `sbs-half`, 78.8s total including decode/encode/mux, matching the profiled
 What's left in the profile at 4K is the model's own forward pass (~41ms, GPU — not much room
 without changing model size/precision) and uploading the raw `bgr` array (~30ms, transfer-bound —
 already down to one array). Batching multiple frames through the model at once (the GPU sits well
-under saturation) remains unevaluated — `perfil.py` profiles one frame at a time and doesn't
+under saturation) remains unevaluated — `profile_pipeline.py` profiles one frame at a time and doesn't
 currently support measuring a batched path.
 
 ## Real-world throughput reference (RTX 3060 Ti, 8GB)

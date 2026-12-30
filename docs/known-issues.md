@@ -1,5 +1,23 @@
 # Known issues and pending items
 
+## Fixed 2026-12-30: input and output cases that failed or came out wrong
+
+Found while testing on a machine without a usable NVIDIA GPU; each one is covered by
+`tests/test_stereo3d.py`.
+
+- **No NVENC, no output.** The encoder was always NVENC, so `--cpu` and machines without an NVIDIA
+  GPU processed every frame and then failed. `--encoder auto` now encodes one test frame and falls
+  back to x264/x265.
+- **Rotated phone videos came out scrambled.** The size was taken from the stored picture, but
+  `ffmpeg` applies the rotation tag while decoding, so width and height were swapped.
+- **Odd widths or heights** could not be encoded; they are now rounded down to even.
+- **A damaged input** ended the conversion early without a word; the decoder's errors are now shown.
+- **`-o some/new/folder/file.mp4`** failed if the folder did not exist, which included the `out/` of
+  the README example in a fresh clone.
+- **Audio the MP4 container cannot hold** made the last step fail after the whole conversion; it is
+  now converted to AAC.
+- **`setup.sh` accepted Python 3.9 and 3.10**, where the pinned `numpy` cannot be installed.
+
 ## Fixed: vertical "rolling" artifact baked into output when using `--width`
 
 **Symptom:** with `--width` set to a value where the source aspect ratio doesn't divide evenly, the
@@ -60,21 +78,21 @@ Confirmed working: passing `--vr-size 2160` instead of the default `1920` for `-
 from 4K+ sources decodes correctly via NVDEC (through HEVC — `open_writer()` already picks the
 codec based on output width) and matches the HP Reverb G2 panel resolution exactly. This is a
 **recommendation, not a new default** — it's passed manually per-conversion where it applies,
-rather than changed in code. See [docs/gpu-and-performance.md](docs/gpu-and-performance.md) for
+rather than changed in code. See [docs/gpu-and-performance.md](gpu-and-performance.md) for
 the related note on NVDEC's 4096px width ceiling (tested, and doesn't matter in practice — the
 player falls back to software decode silently and keeps up fine on typical source bitrates; only a
 much heavier source might actually need to stay under 4096px for decode headroom).
 
 ## Not yet done: embedded stereo/spherical metadata on SBS outputs
 
-See [docs/format-comparison.md](docs/format-comparison.md#the-missing-piece-no-embedded-stereospherical-metadata) —
+See [docs/format-comparison.md](format-comparison.md#the-missing-piece-no-embedded-stereospherical-metadata) —
 outputs currently carry no embedded projection metadata, which forces players to guess from
 filename and aspect ratio. The tooling to fix this (`tools/spatial-media/`) is already vendored and
 has been used for VR180 outputs; it has not yet been applied to flat SBS outputs.
 
 ## Not yet done: M2SVid in-headset verification and real-content tiling
 
-See [docs/depth-model-comparison.md](docs/depth-model-comparison.md#m2svid-generative-disocclusion-fill) —
+See [docs/depth-model-comparison.md](depth-model-comparison.md#m2svid-generative-disocclusion-fill) —
 M2SVid fits in 8GB of VRAM and has a rough own-content quality test, but has not been evaluated in
 a headset, and its 512x512-trained, 25-frame-per-pass architecture still needs a real tiling/
 stitching implementation before it can process the project's actual >=2048px-per-eye source

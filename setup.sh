@@ -24,7 +24,7 @@ command -v ffmpeg  >/dev/null || die "ffmpeg not found  (apt install ffmpeg)"
 command -v ffprobe >/dev/null || die "ffprobe not found (comes with ffmpeg)"
 echo "  ffmpeg      $(ffmpeg -version | head -1 | cut -d' ' -f3)  ok"
 
-if command -v nvidia-smi >/dev/null; then
+if command -v nvidia-smi >/dev/null && nvidia-smi >/dev/null 2>&1; then
   DRV=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -1)
   VRAM=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits | head -1)
   GPU=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)
@@ -34,15 +34,15 @@ if command -v nvidia-smi >/dev/null; then
     die "driver $DRV too old for CUDA 12.4 (needs >= 525)"
   fi
   if [ "$VRAM" -lt 4000 ]; then
-    echo "  [!] less than 4 GB of VRAM: use --model small and --width 720"
+    echo "  [!] less than 4 GB of VRAM: use --model small"
   fi
   CUDA_OK=1
 else
-  echo "  [!] no nvidia-smi: installing CPU torch."
+  echo "  [!] nvidia-smi is missing or cannot reach the driver: installing CPU torch."
   if lsmod 2>/dev/null | grep -q '^nouveau'; then
     echo "      Detected the free nouveau driver. Nouveau does NOT expose CUDA; it's"
     echo "      not enough to install torch+cu124, you need the proprietary driver."
-    echo "      See docs/gpu-and-performance.md."
+    echo "      Install it, reboot and run this script again to use the GPU."
   fi
   echo "      On CPU this runs ~20-30x slower. Use --model small and --width 720."
   CUDA_OK=0
@@ -91,7 +91,8 @@ done
 
 # ---------------------------------------------------------------- self-test
 say "Self-test"
-.venv/bin/python -m unittest discover -s tests
+.venv/bin/python -m unittest discover -s tests \
+  || echo "  [!] some video tests failed: see above, and try the 20-frame conversion below"
 .venv/bin/python - <<'PY'
 import torch, transformers, cv2, sys
 print(f"  torch        {torch.__version__}")

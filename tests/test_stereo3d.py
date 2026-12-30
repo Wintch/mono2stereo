@@ -40,7 +40,6 @@ class VideoIO(unittest.TestCase):
                "-i", "color=blue:s=320x90:r=10:d=1", "-f", "lavfi", "-i", "sine=440:d=1",
                "-filter_complex", "[0][1]vstack", "-pix_fmt", "yuv420p", "-c:v", "libx264",
                "-c:a", "aac", d / "plain.mp4")
-        ffmpeg("-display_rotation", "90", "-i", d / "plain.mp4", "-c", "copy", d / "rotated.mp4")
         ffmpeg("-f", "lavfi", "-i", "testsrc2=s=322x182:r=10:d=1", "-vf",
                "format=yuv444p,crop=321:181", "-c:v", "ffv1", d / "odd.mkv")
 
@@ -57,6 +56,11 @@ class VideoIO(unittest.TestCase):
         self.assertEqual((len(fr), fr[0].shape), (10, (180, 320, 3)))
 
     def test_rotated_video_is_read_upright(self):
+        try:
+            ffmpeg("-display_rotation", "90", "-i", self.d / "plain.mp4", "-c", "copy",
+                   self.d / "rotated.mp4")
+        except subprocess.CalledProcessError:
+            self.skipTest("making the clip needs ffmpeg 6.0 or newer")
         self.assertEqual(S.probe(self.d / "rotated.mp4")[:2], (180, 320))
         frame = self.frames("rotated.mp4")[0]
         self.assertEqual(frame.shape, (320, 180, 3))
@@ -94,6 +98,57 @@ class VideoIO(unittest.TestCase):
         with mock.patch.object(S, "nvenc_works", return_value=True):
             self.assertIn("h264_nvenc", S.encoder_args(3840, 18))
             self.assertIn("libx264", S.encoder_args(3840, 18, "cpu"))
+
+    def test_the_measured_stream_is_the_decoded_one(self):
+        ffmpeg("-f", "lavfi", "-i", "color=red:s=320x180:r=10:d=1", "-f", "lavfi", "-i",
+               "color=blue:s=640x360:r=10:d=1", "-map", "0", "-map", "1", "-c:v", "ffv1",
+               "-disposition:v:0", "0", "-disposition:v:1", "default", self.d / "two.mkv")
+        fr = self.frames("two.mkv")
+        self.assertEqual((len(fr), fr[0].shape), (10, (180, 320, 3)))
+
+    def test_non_square_pixels(self):
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=s=720x576:r=10:d=1", "-vf", "setsar=64/45",
+               "-c:v", "ffv1", self.d / "dvd.mkv")
+        self.assertEqual(S.probe(self.d / "dvd.mkv")[:2], (1024, 576))
+        self.assertEqual(self.frames("dvd.mkv")[0].shape, (576, 1024, 3))
+
+    def test_colors_survive(self):
+        green = np.zeros((720, 1280, 3), np.uint8)
+        green[:] = (40, 200, 60)
+        wr = S.open_writer(self.d / "green.mp4", 1280, 720, 10, 12, "cpu")
+        for _ in range(3):
+            wr.stdin.write(green.tobytes())
+        wr.stdin.close()
+        self.assertEqual(wr.wait(), 0)
+        self.assertEqual(S.stream_info(self.d / "green.mp4")[0].get("color_space"), "bt709")
+        ffmpeg("-i", self.d / "green.mp4", "-c", "copy", "-bsf:v",
+               "h264_metadata=matrix_coefficients=2", self.d / "untagged.mp4")
+        for name in ("green.mp4", "untagged.mp4"):
+            diff = np.abs(self.frames(name)[0].astype(int) - green)
+            self.assertLess(diff.max(), 6, name)
+
+    def test_partial_conversion_into_a_new_folder(self):
+        class FlatDepth:
+            resolve = staticmethod(lambda *a: "test")
+
+            def __init__(self, *a, **k):
+                pass
+
+            def forward_tensor(self, bgr):
+                h, w = bgr.shape[:2]
+                return S.torch.linspace(0, 1, w).repeat(h, 1)
+
+        out = self.d / "new" / "folder" / "out.mp4"
+        argv = ["stereo3d.py", str(self.d / "plain.mp4"), "--cpu", "--encoder", "cpu",
+                "--frames", "4", "--format", "vr180", "--vr-size", "101", "-o", str(out)]
+        with mock.patch.object(S, "DepthEstimator", FlatDepth), \
+                mock.patch.object(sys, "argv", argv), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            S.main()
+        self.assertEqual(S.probe(out)[:2], (200, 100))
+        self.assertLess(float(S.stream_info(out)[1]["duration"]), 0.6)  # the source lasts 1 s
+        self.assertEqual([p.name for p in out.parent.iterdir()], ["out.mp4"])
 
     def test_write_and_attach_audio(self):
         for audio in ("aac", "pcm_u8"):  # the second one does not fit in an MP4 as it is

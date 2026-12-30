@@ -89,7 +89,7 @@ PYTHONPATH=tools/spatial-media .venv/bin/python -m spatialmedia \
 
 (`bounds` are `top:bottom:left:right` as 0.32 fixed-point integers — `1073741824` = 0.25, meaning
 "crop a quarter off each side of a 360-degree panorama, keeping the center 180 degrees." Verify
-with `python -m spatialmedia output.mp4` (no `-i`): it should report `Stereo Mode: 2` and those
+with `PYTHONPATH=tools/spatial-media .venv/bin/python -m spatialmedia output.mp4` (no `-i`): it should report `Stereo Mode: 2` and those
 bounds.) Note the strict VR180 camera spec calls for a *mesh* projection, not equirectangular —
 this uses the equirect+bounds convention instead, which is what YouTube and headset players accept
 in practice.

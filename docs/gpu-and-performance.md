@@ -162,7 +162,7 @@ of real conversions:
 | Format / resolution | ms/frame band |
 |---|---|
 | `sbs` full, 1080p native | **91-100 ms/frame**, consistently, regardless of content |
-| `vr180`, 4K native | **227-255 ms/frame** — about 2.5x the 1080p SBS cost, not the full 4x its pixel-area difference would suggest (VR180 only processes one eye through the warp before the equirect remap) |
+| `vr180`, 4K native | **227-255 ms/frame** — about 2.5x the 1080p SBS cost, not the 4x its pixel count would suggest |
 
 Neither the GPU nor the CPU reaches 100% utilization during a normal run — there's headroom left
 for further optimization (see "Further GPU-side optimization" above); a faster GPU would help, but

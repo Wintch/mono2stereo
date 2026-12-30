@@ -2,7 +2,7 @@
 
 ## Fixed 2026-12-30: input and output cases that failed or came out wrong
 
-Found while testing on a machine without a usable NVIDIA GPU; each one is covered by
+Found while testing on a machine without a usable NVIDIA GPU. Most are covered by
 `tests/test_stereo3d.py`.
 
 - **No NVENC, no output.** The encoder was always NVENC, so `--cpu` and machines without an NVIDIA
@@ -10,12 +10,20 @@ Found while testing on a machine without a usable NVIDIA GPU; each one is covere
   back to x264/x265.
 - **Rotated phone videos came out scrambled.** The size was taken from the stored picture, but
   `ffmpeg` applies the rotation tag while decoding, so width and height were swapped.
-- **Odd widths or heights** could not be encoded; they are now rounded down to even.
+- **Colors shifted.** The output was BT.601 without a tag, which players show as BT.709 at HD sizes.
+  It is now BT.709 and tagged.
+- **Several video streams:** `ffmpeg` could decode a different one than the one measured. Always the
+  first one now.
+- **Non-square pixels** (DVD and some broadcast sources) came out squeezed.
+- **`--frames N`** kept the audio of the whole clip.
+- **Odd widths or heights** (also an odd `--vr-size`) could not be encoded; they are now rounded down to even.
 - **A damaged input** ended the conversion early without a word; the decoder's errors are now shown.
 - **`-o some/new/folder/file.mp4`** failed if the folder did not exist, which included the `out/` of
   the README example in a fresh clone.
 - **Audio the MP4 container cannot hold** made the last step fail after the whole conversion; it is
   now converted to AAC.
+- **`setup.sh` stopped without a message** when `nvidia-smi` was installed but could not reach the
+  driver; it now installs the CPU version and says so.
 - **`setup.sh` accepted Python 3.9 and 3.10**, where the pinned `numpy` cannot be installed.
 
 ## Fixed: vertical "rolling" artifact baked into output when using `--width`

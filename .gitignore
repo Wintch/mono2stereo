@@ -9,28 +9,15 @@ __pycache__/
 # Hugging Face on first run if not present locally)
 models/
 
-# Video library: symlinks into a separate mount, personal footage — never meant
-# to be committed. No trailing slash: these are symlinks, not real directories,
-# so a trailing-slash pattern would silently fail to match them.
+# Input and output videos (no trailing slash: they may be symlinks)
 /in
 /out
-archivo_historico/
 
-# Claude Code local tool state (not project source)
+# Local tool state and notes
 .claude/
-
-# Raw internal working notes (Spanish, diary/agent-briefing style, superseded
-# by the polished English write-ups in docs/) — local only, not for publication
 dev-notes/
 
-# Third-party evaluation sandboxes (tools/*_test): each is a full clone of an
-# external research repo (with its OWN nested .git — 19G and 5.8G on disk) plus
-# venv, checkpoints, and generated probe output. Excluded wholesale: a nested
-# .git makes Git treat the path as an opaque embedded-repo gitlink, which
-# silently defeats any finer-grained ignore rule underneath it anyway. Findings
-# from these sandboxes are written up in docs/depth-model-comparison.md; the
-# PROBE.md/scripts themselves stay local only (clone the upstream repos to
-# reproduce, per the URLs in that doc).
+# Optional third-party models, cloned by hand (see README.md)
 tools/m2svid_test/
 tools/ovda_test/
 

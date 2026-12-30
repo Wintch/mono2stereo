@@ -28,26 +28,36 @@ import torch
 # Video I/O
 # --------------------------------------------------------------------------
 
+def stream_info(path):
+    """What ffprobe says about the first video stream and about the file."""
+    out = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams",
+         "-show_format", "-of", "json", str(path)],
+        capture_output=True, text=True, check=True).stdout)
+    if not out.get("streams"):
+        sys.exit(f"no video in {path}")
+    return out["streams"][0], out["format"]
+
+
 def probe(path):
     """
     Returns (width, height, fps, n_frames) of the first video stream.
 
-    Width and height are the ones of the decoded picture. A phone video is often
-    stored sideways with a rotation tag; ffmpeg applies the tag while decoding, so
-    for 90 and 270 degrees the frames come out with the two sides swapped.
+    Width and height are the ones the picture is meant to be shown at, not the
+    stored ones: some sources have non-square pixels, and a phone video is often
+    stored sideways with a rotation tag, which ffmpeg applies while decoding.
     """
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams",
-         "-show_format", "-of", "json", str(path)],
-        capture_output=True, text=True, check=True).stdout
-    st = json.loads(out)["streams"][0]
+    st, fmt = stream_info(path)
     num, den = st["r_frame_rate"].split("/")
     fps = float(num) / float(den)
     n = int(st.get("nb_frames") or 0)
     if not n:  # some containers don't include it; derive it from the duration
-        dur = float(json.loads(out)["format"].get("duration", 0))
+        dur = float(fmt.get("duration", 0))
         n = int(dur * fps)
     w, h = int(st["width"]), int(st["height"])
+    sar_w, _, sar_h = st.get("sample_aspect_ratio", "1:1").partition(":")
+    if int(sar_w) and int(sar_h):
+        w = int(round(w * int(sar_w) / int(sar_h)))
     rotation = next((sd["rotation"] for sd in st.get("side_data_list", [])
                      if "rotation" in sd), 0)
     if round(float(rotation)) % 180 == 90:
@@ -61,6 +71,15 @@ def output_size(w, h, scale_w=None):
     if scale_w and scale_w != w:
         w, h = scale_w, int(round(h * scale_w / w))
     return max(w // 2 * 2, 2), max(h // 2 * 2, 2)
+
+
+def input_matrix(st):
+    """YUV matrix to decode with. Untagged video follows the convention players
+    use: BT.709 for HD, BT.601 below. ffmpeg would take BT.601 for all of it."""
+    known = {"bt709": "bt709", "bt2020nc": "bt2020", "bt2020c": "bt2020",
+             "smpte170m": "bt601", "bt470bg": "bt601"}
+    hd = max(int(st["width"]), int(st["height"])) >= 1280
+    return known.get(st.get("color_space"), "bt709" if hd else "bt601")
 
 
 def frame_reader(path, w, h, scale_w=None):
@@ -77,14 +96,14 @@ def frame_reader(path, w, h, scale_w=None):
     ambiguity: ffmpeg scales to what we ask, no guessing.
     """
     ow, oh = output_size(w, h, scale_w)
-    vf = ["-vf", f"scale={ow}:{oh}"] if (ow, oh) != (w, h) else []
+    matrix = input_matrix(stream_info(path)[0])
     nbytes = ow * oh * 3
     # A file and not a pipe: nobody reads it until the end, and a full pipe would
     # block the decoder.
     with tempfile.TemporaryFile() as err:
         p = subprocess.Popen(
-            ["ffmpeg", "-v", "error", "-i", str(path), *vf,
-             "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+            ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:v:0",
+             "-vf", f"scale={ow}:{oh}:in_color_matrix={matrix}", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
             stdout=subprocess.PIPE, stderr=err, bufsize=10**8)
         try:
             while True:
@@ -148,21 +167,27 @@ def open_writer(out_path, w, h, fps, crf, encoder="auto"):
     cmd = ["ffmpeg", "-y", "-v", "error",
            "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-r", f"{fps}",
            "-i", "-",
+           # Untagged video is a guess for the player: always write tagged BT.709.
+           "-vf", "scale=out_color_matrix=bt709:out_range=tv",
+           "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+           "-color_range", "tv",
            *encoder_args(w, crf, encoder),
            "-pix_fmt", "yuv420p", "-movflags", "+faststart",
            str(out_path)]
     return subprocess.Popen(cmd, stdin=subprocess.PIPE, bufsize=10**8)
 
 
-def mux_audio(video_path, src_path, out_path):
+def mux_audio(video_path, src_path, out_path, seconds=None):
     """Attaches src_path's audio (if any) to the already-encoded video with
     -c copy (remux, no re-encoding -- fast). If src_path has no audio, the
     result is identical to the input video. Audio that the output container
-    cannot hold as it is gets converted to AAC."""
+    cannot hold as it is gets converted to AAC. 'seconds' cuts the audio of a
+    partial conversion (--frames) to the length of the video."""
     def cmd(*audio):
         return ["ffmpeg", "-y", "-v", "error",
                 "-i", str(video_path), "-i", str(src_path),
                 "-map", "0:v", "-map", "1:a?", "-c", "copy", *audio,
+                *(["-t", f"{seconds:.3f}"] if seconds else []),
                 "-movflags", "+faststart", str(out_path)]
     first = subprocess.run(cmd(), capture_output=True, text=True)
     if first.returncode:
@@ -576,6 +601,10 @@ def main():
 
     w0, h0, fps, n0 = probe(args.input)
     w, h = output_size(w0, h0, args.width)
+    args.vr_size = max(args.vr_size // 2 * 2, 2)
+    if stream_info(args.input)[0].get("color_transfer") in ("smpte2084", "arib-std-b67"):
+        print("[!] HDR input: it is not tone mapped, so the colors will look washed out. "
+              "Convert it to SDR first.", file=sys.stderr)
     total = min(n0, args.frames) if args.frames else n0
 
     out = args.output or args.input.with_name(
@@ -646,7 +675,7 @@ def main():
         video_only.unlink(missing_ok=True)
         sys.exit(f"no frames could be read from {args.input}")
 
-    mux_audio(video_only, args.input, out)
+    mux_audio(video_only, args.input, out, done / fps if args.frames else None)
     video_only.unlink()
 
     print(f"done -> {out}")

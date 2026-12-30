@@ -177,8 +177,7 @@ scale 1.0, halves UNet activations — required patching two hardcoded `x2` mult
 `generate()`); `softmax-xformers`/`vanilla-xformers` config entries swapped to their SDP-native
 equivalents (no xformers wheel exists for this torch/Python combination); and UNet+conditioner
 offloaded to CPU before VAE decode, with decode itself chunked to 5 frames at a time (the decoder
-alone needs >6GiB otherwise). Exact command and full memory ladder in
-`tools/m2svid_test/PROBE.md`.
+alone needs >6GiB otherwise).
 
 **Resolution x frame-count envelope** (mapped 2026-08-08, same 8GB card): no fixed resolution
 ceiling — it's a tradeoff against ~4.6GiB of fixed weights plus decode overhead:
@@ -211,6 +210,4 @@ worse there) and roughly tied in stable motion (+4.4%, within noise). Hypothesis
 diffusion step, M2SVid seems to handle large disocclusions worse than directional fill's
 deterministic background copy; in normal motion they're about even. This is a rough measurement on
 a single 13-frame clip, not a verdict — but it repeats the pattern already seen with oVDA: no
-candidate so far has been an unqualified upgrade. **M2SVid is still unverified in a headset** (the
-headset was broken — a hardware fault, unrelated to this project — at the time this was tested; see
-[docs/known-issues.md](known-issues.md)).
+candidate so far has been an unqualified upgrade. **M2SVid is still unverified in a headset.**

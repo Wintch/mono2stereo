@@ -93,6 +93,7 @@ git -C tools/ovda_test checkout 4173c24e22f528062a0cf8ae235c58a5d4376a74
 sha256sum tools/ovda_test/checkpoints/*.pth
 # ea531d53a1135a443bafcf106a175b26a6519c05ccc1e994d74e46159e14b7cb  oVDA_c16.pth
 # af3788fbc6517704d3430ee1886f27e648b8d61e2da10b739b3bb59f4e8f585d  oVDA_c8.pth
+.venv/bin/pip install einops easydict imageio natsort matplotlib
 ```
 
 Checkpoints are loaded with `torch.load(..., weights_only=True)`.
@@ -156,6 +157,7 @@ they expect frames or clips that are not in the repository, and some need `sciki
 - **Burned-in watermarks/logos float.** The depth model reads them as near objects, detached from
   the background — remove them from the source first if possible.
 - **Disocclusions are invented**, not real geometry (inpainting/directional fill).
+- **HDR is not tone mapped.** HDR10 and HLG sources come out washed out: convert them to SDR first.
 - **Depth is relative, not metric** — a hard scene cut can produce a visible depth jump.
 - **`--format vr180` does not capture real 180° geometry.** It projects a flat rectilinear frame
   onto a 180° canvas — a curved virtual screen with stereo, not footage shot in 180°. See

@@ -2,8 +2,7 @@
 """
 Jitter of Depth Anything V2 + EMA over a full clip (streaming, without loading
 everything into RAM), measuring only in a final window after a warmup so the
-EMA is in a stable regime. Comparable with tools/cmp_yt/ovda_jitter.py over the
-same frame set.
+EMA is in a stable regime. Comparable with ovda_curve.py over the same frame set.
 """
 import sys
 from pathlib import Path
